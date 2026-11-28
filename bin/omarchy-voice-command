@@ -25,6 +25,10 @@ WAV="$RUN_DIR/command.wav"
 PID_FILE="$RUN_DIR/record.pid"
 LAST="$RUN_DIR/last.txt"
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/voice-wake.json"
+# Same directory as the rundir helper. Transcription is not inlined here: the
+# engine is a config choice, and the reading of its stdout is the part a test
+# can pin without a microphone. See lib/omarchy_voice_transcribe.py.
+TRANSCRIBE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/omarchy_voice_transcribe.py"
 
 # The assistant's name is read from the config, never written down here.
 #
@@ -123,9 +127,18 @@ stop() {
 }
 
 transcribe_and_dispatch() {
-  local wav=$1 text
-  text=$(voxtype transcribe "$wav" 2>/dev/null | tail -1)
+  local wav=$1 text rc
+  # The module prints only the transcript line. Exit 3 means it already
+  # notified — superwhisper was warming, timed out, or rejected the audio —
+  # and the stdout is not a command. The strip is what the voxtype pipeline
+  # used to do after tail -1, so a trailing CR or space still cannot reach
+  # the phrase table.
+  text=$(python3 "$TRANSCRIBE" --config "$CONFIG_FILE" transcribe "$wav")
+  rc=$?
   text=$(echo "$text" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
+  if [[ $rc -eq 3 ]]; then
+    exit 0
+  fi
 
   if [[ -z $text ]]; then
     notify "Nothing heard" "No speech in that recording" 󰍭
@@ -146,8 +159,14 @@ transcribe_and_dispatch() {
 # string comparison already knew. Most of what fell through to the planner was
 # this, not genuinely novel requests.
 normalize() {
+  # Newlines become spaces before anything else. Superwhisper punctuates, and
+  # a second sentence ("Hey, Marvin." / "Volume up.") can arrive on its own
+  # line. sed would then strip the name from line one and leave the command
+  # on line two with the break still in front of it, so the table never sees
+  # "volume up".
   echo "$1" |
     tr '[:upper:]' '[:lower:]' |
+    tr '\n' ' ' |
     sed -E "
       s/[.,!?;:\"]//g
       s/^[[:space:]]+|[[:space:]]+\$//g

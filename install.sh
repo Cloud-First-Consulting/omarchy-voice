@@ -169,7 +169,20 @@ fi
 missing=()
 [[ -x $HOME/.local/share/omarchy-wakeword/venv/bin/python ]] || missing+=("openwakeword venv (~/.local/share/omarchy-wakeword/venv)")
 [[ -x $HOME/.local/share/piper/piper ]] || missing+=("piper (~/.local/share/piper)")
-command -v voxtype >/dev/null || missing+=("voxtype")
+# Transcription follows voice-wake.json, which was just created from the
+# example if it did not exist. Absent, unreadable and unrecognised all mean
+# voxtype, so an existing install still requires the engine it already had.
+transcriber_present=()
+command -v voxtype >/dev/null 2>&1 && transcriber_present+=(voxtype)
+command -v superwhisper >/dev/null 2>&1 && transcriber_present+=(superwhisper)
+if ! transcriber_missing=$(python3 "$REPO/lib/omarchy_voice_transcribe.py" --config "$CONFIG" --missing ${transcriber_present[@]+"${transcriber_present[@]}"} 2>/dev/null); then
+  transcriber_missing="voxtype"
+fi
+if [[ -n ${transcriber_missing:-} ]]; then
+  while IFS= read -r item; do
+    [[ -n $item ]] && missing+=("$item")
+  done <<<"$transcriber_missing"
+fi
 if ((${#missing[@]})); then
   echo
   echo "  still needed before this will run:"

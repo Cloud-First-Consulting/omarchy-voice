@@ -99,9 +99,25 @@ if [[ -z $svc_path ]]; then
 else
   missing=""
   for c in omarchy-voice-command omarchy-voice-plan omarchy-voice-browser omarchy \
-           omarchy-window voxtype claude pw-record omarchy-notification-send; do
+           omarchy-window claude pw-record omarchy-notification-send; do
     PATH="$svc_path" command -v "$c" >/dev/null 2>&1 || missing+=" $c"
   done
+  # The transcriber is whichever voice-wake.json names, not always voxtype.
+  # Checked on the service's PATH, same as the loop above: a binary only this
+  # shell can see is not one the listener can run. An absent or unrecognised
+  # key still requires voxtype.
+  transcriber_present=()
+  PATH="$svc_path" command -v voxtype >/dev/null 2>&1 && transcriber_present+=(voxtype)
+  PATH="$svc_path" command -v superwhisper >/dev/null 2>&1 && transcriber_present+=(superwhisper)
+  transcribe_py="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/omarchy_voice_transcribe.py"
+  if ! transcriber_missing=$(python3 "$transcribe_py" --config "$CONFIG_FILE" --missing ${transcriber_present[@]+"${transcriber_present[@]}"} 2>/dev/null); then
+    transcriber_missing="voxtype"
+  fi
+  if [[ -n ${transcriber_missing:-} ]]; then
+    while IFS= read -r item; do
+      [[ -n $item ]] && missing+=" $item"
+    done <<<"$transcriber_missing"
+  fi
   if [[ -z $missing ]]; then
     ok "the whole command chain resolves on the service's PATH"
   else
