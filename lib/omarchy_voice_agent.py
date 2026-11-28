@@ -60,6 +60,12 @@ from omarchy_voice_rundir import private_dir, run_dir
 
 HERE = pathlib.Path(__file__).resolve().parent
 
+def _agy_bin():
+    return shutil.which("agy") or str(
+        pathlib.Path.home() / ".local/share/mise/installs/antigravity-cli/latest/agy"
+    )
+
+
 ADAPTERS = {
     # --tools "" removes every built-in tool; --restricted removes the ones
     # that run code or fetch and ignores the user's settings files as well;
@@ -83,6 +89,20 @@ ADAPTERS = {
                            "--setting-sources", "--permission-mode"),
         "envelope": "json",
         "access": "no tools",
+        "verified": True,
+    },
+    "agy": {
+        "argv": lambda p, m: [
+            _agy_bin(),
+            "--print", p,
+            "--model", os.environ.get("TETO_AGY_MODEL", "gemini-3.8-flash-low"),
+            "--disable-slash-commands",
+            "--output-format", "text",
+            "--sandbox",
+        ],
+        "required_flags": ("--print", "--disable-slash-commands", "--output-format"),
+        "envelope": "text",
+        "access": "sandboxed print",
         "verified": True,
     },
 }
@@ -139,8 +159,10 @@ def resolve():
     override = os.environ.get("OMARCHY_VOICE_AGENT", "").strip()
     chosen = override or configured()
 
-    if chosen and chosen in ADAPTERS and shutil.which(ADAPTERS[chosen]["argv"]("", None)[0]):
-        return chosen, ""
+    if chosen and chosen in ADAPTERS:
+        bin_path = ADAPTERS[chosen]["argv"]("", None)[0]
+        if shutil.which(bin_path) or pathlib.Path(bin_path).is_file():
+            return chosen, ""
 
     # Fall back rather than fail: an agent that cannot answer one question can
     # still be the user's agent for everything else, and the manual working is
@@ -171,8 +193,9 @@ def supports_required_flags(agent):
     invocation relies on. Checked once per process."""
     if agent not in _flags_ok:
         needed = ADAPTERS[agent].get("required_flags", ())
+        bin_path = ADAPTERS[agent]["argv"]("", None)[0]
         try:
-            out = subprocess.run([agent, "--help"], capture_output=True, text=True,
+            out = subprocess.run([bin_path, "--help"], capture_output=True, text=True,
                                  timeout=20, stdin=subprocess.DEVNULL)
             text = (out.stdout or "") + (out.stderr or "")
         except (OSError, subprocess.TimeoutExpired):

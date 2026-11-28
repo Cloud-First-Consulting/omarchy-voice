@@ -188,9 +188,28 @@ def machine_context():
 vet = vetting.vet
 
 
+def load_persona():
+    default_path = pathlib.Path("/home/aacv/Developer/kasane teto/TETO_SYSTEM_PROMPT.md")
+    cfg_path = pathlib.Path.home() / ".config/omarchy/voice-wake.json"
+    prompt_path = default_path
+    try:
+        cfg = json.loads(cfg_path.read_text())
+        if cfg.get("system_prompt"):
+            prompt_path = pathlib.Path(cfg["system_prompt"]).expanduser()
+    except Exception:
+        pass
+    try:
+        return prompt_path.read_text().strip()
+    except OSError:
+        return ""
+
+
 def ask(question):
     prompt = PROMPT.format(reference=reference(), context=machine_context(),
                            question=question)
+    persona = load_persona()
+    if persona:
+        prompt = f"{persona}\n\n{prompt}"
     result, error = agent.ask(prompt, model=MODEL, timeout=TIMEOUT)
     if error:
         return None, error

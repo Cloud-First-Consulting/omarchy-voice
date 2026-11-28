@@ -93,6 +93,11 @@ recording_pid() {
   [[ -n ${pid:-} ]] && kill -0 "$pid" 2>/dev/null && echo "$pid"
 }
 
+emit_teto_state() {
+  curl -fsS -m 0.2 -X POST -H "Content-Type: application/json" \
+    -d "{\"state\":\"$1\"}" "http://127.0.0.1:8765/state" >/dev/null 2>&1 || true
+}
+
 start() {
   recording_pid >/dev/null && return 0
 
@@ -101,6 +106,7 @@ start() {
   # WirePlumber flips a Bluetooth headset to HFP for the duration on its own.
   pw-record --rate=16000 --channels=1 --format=s16 "$WAV" >/dev/null 2>&1 &
   echo $! >"$PID_FILE"
+  emit_teto_state "LISTEN"
   notify "Listening" "Speak a command" 󰍬 30000
 }
 
@@ -115,6 +121,7 @@ stop() {
 
   # Under ~0.3s of audio is a fumbled keypress, not a command.
   if [[ ! -s $WAV ]] || (( $(stat -c %s "$WAV" 2>/dev/null || echo 0) < 10000 )); then
+    emit_teto_state "IDLE"
     notify "Nothing heard" "Hold the key while speaking" 󰍭
     exit 0
   fi
@@ -124,10 +131,12 @@ stop() {
 
 transcribe_and_dispatch() {
   local wav=$1 text
+  emit_teto_state "THINK"
   text=$(voxtype transcribe "$wav" 2>/dev/null | tail -1)
   text=$(echo "$text" | tr -d '\r' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
 
   if [[ -z $text ]]; then
+    emit_teto_state "IDLE"
     notify "Nothing heard" "No speech in that recording" 󰍭
     exit 0
   fi
@@ -225,7 +234,7 @@ zoom_step() {
   echo "${levels[$next]}x"
 }
 
-ran() { notify "$1" "“$2”" 󰄬; }
+ran() { emit_teto_state "IDLE"; notify "$1" "“$2”" 󰄬; }
 
 # Anything that opens a window and then stays open must not be waited on. The
 # wake listener runs this script as a subprocess, so a terminal left in the

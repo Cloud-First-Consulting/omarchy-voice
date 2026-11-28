@@ -443,8 +443,24 @@ _in_flight = threading.Lock()
 _followup_until = 0.0
 
 
+def emit_teto_state(state):
+    """Fire-and-forget state update to the Kasane Teto voice bridge."""
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8765/state",
+            data=json.dumps({"state": state}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.2).close()
+    except Exception:
+        pass
+
+
 def run_command(path, followup_secs=0.0):
     """Transcribe one recording and act on it. Never runs on the audio thread."""
+    emit_teto_state("THINK")
     try:
         subprocess.run(
             ["omarchy-voice-command", "file", str(path)],
@@ -529,7 +545,7 @@ def main():
     mic = config["mic"] or default_mic()
 
     model_path = find_wake_model(config["wake_model"])
-    detector = Model(wakeword_model_paths=[model_path])
+    detector = Model(wakeword_model_paths=[model_path], inference_framework="onnx")
     key = next(iter(detector.models))
     threshold = float(config["wake_threshold"])
     refractory = float(config["wake_refractory_secs"])
@@ -698,10 +714,12 @@ def main():
             last_wake = time.monotonic()
 
             notify("Yes?", "Listening for a command", "󰍬", 8000)
+            emit_teto_state("LISTEN")
             audio = capture_command(proc.stdout, config)
             if audio:
                 dispatch(b"".join(preroll) + audio, followup_secs)
             else:
+                emit_teto_state("IDLE")
                 notify("Nothing heard", "Say the command after the wake word", "󰍭")
             preroll.clear()
             detector.reset()

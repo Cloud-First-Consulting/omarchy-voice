@@ -78,14 +78,12 @@ PY
 # right default: speech should follow wherever the rest of the machine is
 # playing unless someone has deliberately said otherwise. Unlike the
 # microphone, this is chosen per utterance, so a change needs no restart.
-target=()
-[[ -n ${speaker:-} && $speaker != "-" ]] && target=(--target "$speaker")
+target_env=()
+[[ -n ${speaker:-} && $speaker != "-" ]] && target_env=(TETO_SPEAKER="$speaker")
 
-model="$PIPER_DIR/voices/$voice.onnx"
-if [[ ! -x $PIPER_DIR/piper || ! -f $model ]]; then
-  echo "omarchy-voice-say: no piper voice at $model" >&2
-  exit 1
-fi
+TETO_PROJECT="/home/aacv/Developer/kasane teto"
+TETO_PYTHON="$TETO_PROJECT/.venv/bin/python"
+TETO_BRIDGE="$TETO_PROJECT/voice_bridge.py"
 
 # Strip what reads badly aloud: notification glyphs, and the markdown a model
 # reaches for even when told to write one plain sentence.
@@ -94,17 +92,13 @@ spoken=$(printf '%s' "$text" | sed -E 's/[`*_#|]//g; s/[󰀦󰄬󰍬󰍭󰚩󰅧
 # shellcheck disable=SC2064
 trap "rm -f '$FLAG'" EXIT
 
-# Nothing knows the length until synthesis finishes, and with streaming that is
-# only true once it has already been said. This is a crash guard, not a timer:
-# the flag is removed explicitly below, and generous is safer than tight.
-deadline=$(awk -v n="${#spoken}" 'BEGIN { printf "%.3f", systime() + n/9 + 4 }')
+# Nothing knows the length until synthesis finishes. This is a crash guard,
+# not a timer: the flag is removed explicitly below, and generous is safer.
+deadline=$(awk -v n="${#spoken}" 'BEGIN { printf "%.3f", systime() + n/9 + 15 }')
 printf '%s\n' "$deadline" >"$FLAG"
 
-printf '%s' "$spoken" |
-  LD_LIBRARY_PATH="$PIPER_DIR" "$PIPER_DIR/piper" \
-    --model "$model" --length_scale "$speed" --output_raw 2>/dev/null |
-  pw-play "${target[@]}" --rate="$rate" --channels=1 --format=s16 --raw - >/dev/null 2>&1
-status=${PIPESTATUS[2]}
+env "${target_env[@]}" "$TETO_PYTHON" "$TETO_BRIDGE" "$spoken"
+status=$?
 
 sleep "$TAIL_SECS"
 rm -f "$FLAG"
