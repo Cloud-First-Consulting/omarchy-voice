@@ -2,8 +2,8 @@
 """Always-on wake word for Omarchy voice control.
 
 Listens for "hey marvin", then records the sentence after it and hands the audio
-to omarchy-voice-command, which transcribes it with whisper and runs the
-matching action.
+to omarchy-voice-command, which transcribes it and runs the matching action.
+Transcription is voxtype unless voice-wake.json names another engine.
 
 Detection is openWakeWord: a small neural model trained on this one phrase,
 which answers a single question - was that the wake word - with a probability.

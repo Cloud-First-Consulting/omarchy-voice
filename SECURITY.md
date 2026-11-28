@@ -69,12 +69,22 @@ format characters before it reaches a notification.
 | Endpoint | When |
 |---|---|
 | the backend of the user's own `claude` CLI | every request the phrase table does not cover, every question about Omarchy, every diagnosis: the transcript text and the prompt go to the account the user is logged into. Audio never leaves the machine |
+| whatever endpoint the user's superwhisper model uses, when that model is not local | only if `transcriber` is `superwhisper`, or `auto` and `voxtype` is not installed. This project does not contact it. It runs `superwhisper transcribe FILE` with no other arguments, then `read` and `status` for that session. A cloud model is superwhisper's own network call |
 | `wttr.in` over HTTPS | only when the planner answers "what's the weather" with the one `curl` shape it may use |
 | `omarchy.org/manual/hotkeys` over HTTPS | once a week, to refresh the list of keys bound inside programs rather than by the compositor; cached in `~/.config/omarchy/hotkeys.txt` |
 | whatever URL a spoken request names | opened in the browser, as a URL only |
 
-Wake-word detection (openWakeWord), transcription (voxtype's whisper) and
-speech (piper) run locally. Nothing is recorded until the wake word fires.
+Wake-word detection (openWakeWord) and speech (piper) run locally. Nothing is
+recorded until the wake word fires. Transcription runs locally too when the
+engine is voxtype, which is the default: voxtype's whisper, on this machine.
+`transcriber` set to `superwhisper` (or `auto` on a machine where voxtype is
+absent) hands the wav to `superwhisper transcribe FILE` and waits until
+`read` or `status.last` reports that session. `--insert` is not passed.
+That is the flag which types into the focused window; without it the
+dictation comes back `delivery: "none"`. `autoPasteEnabled` is the dictation
+setting and is left as the user set it. The model stays superwhisper's own
+setting. A local model stays local; a cloud model means the audio leaves
+the machine through superwhisper.
 
 ## Model machine access
 

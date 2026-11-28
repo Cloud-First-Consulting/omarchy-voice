@@ -18,6 +18,7 @@
     "stop listening"
   ],
   "sleep_after_minutes": 20,
+  "transcriber": "voxtype",
   "speak": true,
   "voice": "en_GB-alan-medium",
   "voice_speed": 1.12,

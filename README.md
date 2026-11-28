@@ -18,6 +18,10 @@ wrong along the way:
                                                      a coding agent
 ```
 
+Transcription in that picture is voxtype, which runs whisper locally. It stays
+that way until `transcriber` in the config names something else; see
+[Choosing the transcriber](#choosing-the-transcriber).
+
 Three tiers, cheapest first:
 
 | tier | latency | when |
@@ -104,8 +108,10 @@ version of them.
 ### What it needs
 
 Omarchy, on Arch with Hyprland and PipeWire. Three pieces come with it already:
-`voxtype` for whisper transcription, `pw-record` / `pw-play` from PipeWire, and
-the `omarchy-*` commands the phrase table drives.
+`voxtype` for whisper transcription (the default engine; `superwhisper` is an
+optional alternative, see [Choosing the transcriber](#choosing-the-transcriber)),
+`pw-record` / `pw-play` from PipeWire, and the `omarchy-*` commands the phrase
+table drives.
 
 Two more:
 
@@ -390,6 +396,80 @@ margin is one quiet room away from misfiring.
 Those get stripped off the front of a command exactly as the name is; take them
 from your own journal once you have used it for a while.
 
+### Choosing the transcriber
+
+`transcriber` in `~/.config/omarchy/voice-wake.json` chooses what turns the
+recording into text. It is read on each utterance, so changing it does not
+need a restart of the listener.
+
+```json
+"transcriber": "voxtype"
+```
+
+| value | what runs |
+|---|---|
+| `voxtype` | `voxtype transcribe FILE`. This is the default when the key is absent, when the file will not parse, and when the value is not one of these three, so a typo does not switch engines. |
+| `superwhisper` | `superwhisper transcribe FILE`, with no `--insert`, then the words for that session from `read` / `status`. |
+| `auto` | voxtype if that command is on `PATH`, otherwise superwhisper. A machine that has both stays on voxtype. |
+
+To use superwhisper:
+
+```json
+"transcriber": "superwhisper"
+```
+
+On Omarchy that binary is `superwhisper` from the `superwhisper-bin` package.
+The model it uses is the one already selected in superwhisper; this project
+does not choose a model and does not pass any other flag.
+
+`transcribe FILE` does not print the transcript. On superwhisper-bin 1.3.1 it
+returns at once with `{"ok":true,"session_id":N}` and exit 0, or, while the
+worker is loading, exit 1 and `{"error":"Not ready: warming"}`. The words
+arrive on `superwhisper read`, which prints one JSON object for the latest
+dictation: `session_id` (an int), `text`, `raw`, `prepared`, `delivery`,
+`createdAt`, `warning`. `superwhisper status` prints `ready`, `phase`
+(`idle`, `recording`, and others), a top-level `session_id`, and `last` set
+to that same object.
+
+This waits up to 15 seconds. It polls `read` and `status` until
+`read.session_id` or `last.session_id` is the N from `transcribe`, and until
+`phase` is `idle` when status reports a phase. The words are `text`, or
+`raw` when `text` is blank. The acknowledgement is not a command. Neither is
+`last` from an earlier session: the envelope's `session_id` can already be N
+while `last` is still the previous dictation, and nested `text` / `id`
+fields (acoustic vocabulary, silence removal) are not the transcript.
+Warming is retried for a couple of seconds and then reported as
+"Superwhisper not ready". A wait that produces nothing for that session is
+"Superwhisper timed out". An `error` on that session is shown and not
+dispatched — including `audio must be mono 16kHz, at least 0.1 seconds`,
+which superwhisper reports after it has already said `ok`. `warning: null`
+is a successful dictation.
+
+The listener and push-to-talk already record mono 16 kHz. A file that is not
+that shape, or not 16-bit PCM, is resampled with ffmpeg first. Under a tenth
+of a second is refused before it is sent. voxtype is still read as its last
+line, including when that line is empty.
+
+`--insert` is not passed. That is the flag the CLI documents as pasting the
+result. Without it, a file transcription comes back `delivery: "none"` and
+does not type into the focused window. `inserted_text` is filled in even
+then, so that field is not a paste. `autoPasteEnabled` is the dictation
+setting (`false` copies to the clipboard only). `textCommit` is not in the
+1.3.1 skill. This project does not change either one, because that would
+change dictation.
+
+Superwhisper punctuates. "Hey Marvin, volume up." and "Hey, Marvin. Volume
+up." are stripped back to the command before the phrase table sees them, and
+a line break between those two sentences is too. The wake word on its own
+("Hey, Marvin.") is still not a command.
+
+A local superwhisper model keeps the audio on the machine. A cloud model
+sends the recording where superwhisper sends it. That is superwhisper's
+network, not this project's, and it is off unless you select that engine.
+
+`install.sh` and `omarchy-voice-wake-check` require whichever engine the
+config names. `auto` is satisfied by either command.
+
 ### In the bar
 
 Enabled in [step 4](#4-the-bar-icon-optional). The icon says whether the wake
@@ -497,6 +577,7 @@ places - one is a room full of people, the other is a meeting.
     lib/omarchy_voice_ui.py        the animated progress notification, shared
     lib/omarchy_voice_agent.py     which coding agent answers, and how to ask it with no tools
     lib/omarchy_voice_vet.py       the one boundary a model-composed command must pass
+    lib/omarchy_voice_transcribe.py which engine transcribes, and how its stdout is read
     lib/omarchy_voice_rundir.py    the private runtime directory, established or refused
     lib/omarchy-voice-rundir.sh    the same, for the shell scripts
     tests/                         the boundary and the agent flags, as cases
@@ -787,6 +868,7 @@ not anything obtained from this project.
 | piper | MIT (its bundled espeak-ng is GPL-3.0) |
 | **en_GB-alan-medium voice** | **unclear — see below** |
 | PipeWire, jq, voxtype, Omarchy | MIT |
+| superwhisper (optional; not installed or redistributed by this project) | its own |
 | Quickshell (loads the bar widget) | LGPL-3.0-only |
 | coding agent CLIs | each vendor's own terms; run, never redistributed |
 
