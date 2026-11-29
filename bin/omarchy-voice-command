@@ -81,7 +81,8 @@ coding_agent_label() {
 # enough that something is configured, or that claude is installed to fall back
 # on.
 have_coding_agent() {
-  command -v claude >/dev/null 2>&1 || [[ -n $(omarchy-default-agent 2>/dev/null) ]]
+  command -v claude >/dev/null 2>&1 || [[ -n $(omarchy-default-agent 2>/dev/null) ]] || \
+    [[ $(cat "${XDG_CONFIG_HOME:-$HOME/.config}/teto/brain" 2>/dev/null) == ollama ]]
 }
 
 notify() { omarchy-notification-send -g "${3:-󰍬}" "$1" "$2" -t "${4:-4000}" >/dev/null 2>&1 || true; }
@@ -267,6 +268,7 @@ to_cloud() {
   local task=$1
   if ! command -v claude >/dev/null 2>&1; then
     notify "No cloud agent" "Cloud sessions need Claude Code installed" 󰀦 6000
+    emit_teto_state "IDLE"
     return
   fi
   if [[ ${OMARCHY_VOICE_DRY:-} == 1 ]]; then
@@ -275,6 +277,7 @@ to_cloud() {
   fi
   notify "Starting a cloud agent" "“$task”" 󰅧 8000
   detach omarchy-launch-tui --app-id=org.omarchy.agent claude --cloud "$task"
+  emit_teto_state "IDLE"
 }
 
 to_agent() {
@@ -285,10 +288,12 @@ to_agent() {
   fi
   if [[ -z $(omarchy-default-agent 2>/dev/null) ]]; then
     notify "No agent set" "Choose one with: omarchy default agent" 󰀦
+    emit_teto_state "IDLE"
     return
   fi
   notify "Asking the agent" "“$prompt”" 󰚩 6000
   detach omarchy agent prompt "$prompt"
+  emit_teto_state "IDLE"
 }
 
 # A complaint is not a question. "How do I change the theme" wants the manual;
@@ -314,7 +319,7 @@ OMARCHY_QUESTION='(^| )(how (do|can|would) (i|you)|how to|what (is|are|does|do)|
 # *and* the most ordinary question anyone asks a voice assistant. Said aloud it
 # means "tell me the weather", which the planner answers, not "explain the
 # weather command".
-NOT_THIS_MACHINE='(weather|forecast|how (hot|cold|warm)|what time|time is it|date today|todays date|the news|who (is|was|were|are)|capital of|how (much|many) (is|are)|translate|tell me a joke|recipe|define )'
+NOT_THIS_MACHINE='(weather|forecast|how (hot|cold|warm)|what time|time is it|date today|todays date|the news|who (is|was|were|are)|capital of|how (much|many) (is|are)|translate|tell me a joke|recipe|define |your name|who are you|about yourself|do you like|what are you|how are you|can you do)'
 
 is_omarchy_question() {
   local t=$1
@@ -354,11 +359,19 @@ unrecognized() {
   # Complaints first: "why won't bluetooth connect" is both a question and a
   # complaint, and the useful answer is the one that looked at the machine.
   if is_complaint "$normalized" && command -v omarchy-voice-diagnose >/dev/null; then
-    detach omarchy-voice-diagnose "$raw"
+    if [[ ${TEXT_MODE:-0} == 1 ]]; then
+      omarchy-voice-diagnose "$raw"
+    else
+      detach omarchy-voice-diagnose "$raw"
+    fi
     return
   fi
   if is_omarchy_question "$normalized" && command -v omarchy-voice-help >/dev/null; then
-    detach omarchy-voice-help "$raw"
+    if [[ ${TEXT_MODE:-0} == 1 ]]; then
+      omarchy-voice-help "$raw"
+    else
+      detach omarchy-voice-help "$raw"
+    fi
     return
   fi
   if command -v omarchy-voice-plan >/dev/null && have_coding_agent; then
@@ -373,8 +386,10 @@ unrecognized() {
     omarchy-notification-send -g 󰀦 "Didn't understand" \
       "“$raw” — click to ask the agent" -t 8000 \
       --exec omarchy agent prompt "$raw" >/dev/null 2>&1 || true
+    emit_teto_state "IDLE"
   else
     notify "Didn't understand" "“$raw”" 󰀦 6000
+    emit_teto_state "IDLE"
   fi
 }
 
@@ -384,22 +399,23 @@ dispatch() {
 
   # Whisper regularly hands back the wake word on its own: vosk wakes on a
   # partial result, so the tail of the wake phrase lands in the recording that
-  # follows it. That is not a command, and finding that out should not cost a
-  # model round trip.
+  # follows it. Greet back instead of dropping silently.
   if [[ -z $t ]]; then
-    notify "Yes?" "Say a command after the wake word" 󰍬
+    teto_action wave happy 1.8
+    teto_say_emotion happy "Yes? I'm right here!"
+    emit_teto_state "IDLE"
     return
   fi
 
   # Whisper hallucinates stock phrases when handed near-silence - the sign-off at
   # the end of a subtitled video is well represented in its training data, and it
-  # reaches for that when there is nothing to transcribe. "Thank you. I'll see
-  # you in the next video." is the microphone hearing nothing, not a request, and
-  # it should not reach the planner and cost a model call to be told so.
+  # reaches for that when there is nothing to transcribe. Only filter this for
+  # voice recordings, never for typed text chat.
   local noise_re='^(thank you|thanks|you|bye|bye bye|goodbye|oh|hmm|uh|um|mm|ah|yeah|yep|yes|no|nope|okay|ok|so|well|right|all right|alright)$'
   noise_re+='|(thanks for watching|thank you for watching|see you in next video|see you next time|please subscribe|subscribe to)'
-  if [[ $t =~ $noise_re ]]; then
+  if [[ ${TEXT_MODE:-0} != 1 ]] && [[ $t =~ $noise_re ]]; then
     notify "Nothing heard" "That sounded like silence" 󰍭
+    emit_teto_state "IDLE"
     return
   fi
 
@@ -412,6 +428,7 @@ dispatch() {
   if [[ $spoken =~ $stop_re ]]; then
     systemctl --user stop omarchy-voice-wake 2>/dev/null
     notify "$AGENT_NAME is asleep" "SUPER+ALT+Z to wake, or hold F10" 󰍭 6000
+    emit_teto_state "IDLE"
     return
   fi
 
@@ -438,7 +455,7 @@ dispatch() {
   fi
 
   case "$t" in
-    cancel|"never mind"|nevermind|stop|"forget it") notify "Cancelled" "“$raw”" 󰜺; return ;;
+    cancel|"never mind"|nevermind|stop|"forget it") notify "Cancelled" "“$raw”" 󰜺; emit_teto_state "IDLE"; return ;;
 
     # Power actions want the whole phrase. A mishear costs a session otherwise.
     "shut down computer"|"shutdown computer"|"shut down system") ran "Shutting down" "$raw"; omarchy system shutdown; return ;;
@@ -458,6 +475,7 @@ dispatch() {
   local page_re='^(click|press|tap|select) (.+)$|^(type|enter|fill in|put) (.+)$|^(scroll|page) (up|down)( .+)?$|^(close|dismiss) (the )?(dialog|popup|pop up|banner|cookie|modal|overlay|notice)( .*)?$|^go back$'
   if [[ $t =~ $page_re ]] && command -v omarchy-browser-control >/dev/null; then
     omarchy-browser-control "$raw"
+    emit_teto_state "IDLE"
     return
   fi
 
@@ -684,10 +702,11 @@ case "${1:-toggle}" in
   cancel)
     pid=$(recording_pid) && kill -INT "$pid" 2>/dev/null
     rm -f "$PID_FILE" "$WAV"
+    emit_teto_state "IDLE"
     notify "Cancelled" "Recording discarded" 󰜺
     ;;
   last) cat "$LAST" 2>/dev/null ;;
-  text) shift; dispatch "$*" ;;
+  text) shift; TEXT_MODE=1 dispatch "$*" ;;
   file) transcribe_and_dispatch "${2:?usage: omarchy-voice-command file <wav>}" ;;
   *) echo "usage: omarchy-voice-command [start|stop|toggle|cancel|last|text <phrase>|file <wav>]" >&2; exit 1 ;;
 esac

@@ -154,6 +154,20 @@ def speak(text):
         pass
 
 
+def _emit_idle():
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            "http://127.0.0.1:8765/state",
+            data=json.dumps({"state": "IDLE"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.3).close()
+    except Exception:
+        pass
+
+
 def reference():
     try:
         out = subprocess.run(["omarchy-voice-reference", "--print"],
@@ -237,6 +251,9 @@ def main():
         print(f"omarchy-voice-help: {error}", file=sys.stderr)
         if not progress.finish("󰀦", "Omarchy", error):
             notify("Couldn't answer that", error, "󰀦")
+        if "--text" not in flags:
+            speak("Sorry, I couldn't look that up right now.")
+            _emit_idle()
         return 1
 
     say = str(answer.get("say", "")).strip()
@@ -277,7 +294,10 @@ def main():
     if not progress.finish("󰄬" if not low else "󰀦", "Omarchy", headline):
         notify("Omarchy" if not low else "Omarchy (unsure)", headline, "󰋗")
     if "--text" not in flags:
-        speak(say)
+        if say.strip():
+            speak(say)
+        else:
+            _emit_idle()
 
     if "--run" in flags and commands:
         for argv in commands:

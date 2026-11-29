@@ -236,6 +236,20 @@ def speak(text, emotion="neutral"):
         log("could not speak: %s", exc)
 
 
+def _emit_idle():
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            "http://127.0.0.1:8765/state",
+            data=json.dumps({"state": "IDLE"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.3).close()
+    except Exception:
+        pass
+
+
 _log_transcripts = None
 
 
@@ -547,7 +561,7 @@ def spawn(argv, grace=0.25):
     return None
 
 
-def execute(commands, say, text, key=None):
+def execute(commands, say, text, key=None, emotion="neutral"):
     """Vet, then start, every command in a plan. Returns True if all of it ran."""
     if not commands:
         log("plan had no commands for %s", shown(text))
@@ -569,6 +583,7 @@ def execute(commands, say, text, key=None):
             return False
         log("started %s", " ".join(argv))
     notify(say, f"“{text}”", "󰄬")
+    speak(say, emotion=emotion)
     if key:
         remember(key, say, commands)
         log("learned %s", shown(key))
@@ -579,7 +594,7 @@ def execute(commands, say, text, key=None):
     return True
 
 
-def report(argv, say, text, key=None):
+def report(argv, say, text, key=None, emotion="neutral"):
     """Answer a question about live state by running one command and reading it out.
 
     Worth remembering even though the answer changes every time: what was
@@ -606,7 +621,7 @@ def report(argv, say, text, key=None):
     notify(say, output[:300] if output else "(no output)", "󰚩", 12000)
     # The answer is the output, not the "checking the weather" that preceded it,
     # so that is what gets read out - unless it is a table, which is unlistenable.
-    speak(speakable(output) or say)
+    speak(speakable(output) or say, emotion=emotion)
     if key:
         remember(key, say, [argv], kind="report")
         log("learned %s", shown(key))
@@ -653,97 +668,109 @@ def main():
     # and "open the browser" are one entry, not two.
     key = os.environ.get("OMARCHY_VOICE_NORMALIZED", "").strip().lower()
 
-    # Said this before? Then it has already been worked out once, and asking
-    # again would buy nothing but a few seconds of latency.
-    log("heard %s (key %s)", shown(text), shown(key))
+    try:
+        # Said this before? Then it has already been worked out once, and asking
+        # again would buy nothing but a few seconds of latency.
+        log("heard %s (key %s)", shown(text), shown(key))
 
-    history = load_history()
-    if history:
-        log("carrying %d recent turn(s) into the prompt", len(history))
+        history = load_history()
+        if history:
+            log("carrying %d recent turn(s) into the prompt", len(history))
 
-    known = recall(key)
-    if known and not dry:
-        log("replaying a learned plan, no model needed")
-        if known.get("kind") == "report":
-            report(known["commands"][0], known.get("say") or text, text, key=key)
-        else:
-            execute(known["commands"], known.get("say") or text, text, key=key)
-        return
-    if known and dry:
-        print(f"learned: {json.dumps(known['commands'], ensure_ascii=False)}")
-        return
+        known = recall(key)
+        if known and not dry:
+            log("replaying a learned plan, no model needed")
+            if known.get("kind") == "report":
+                report(known["commands"][0], known.get("say") or text, text, key=key)
+            else:
+                execute(known["commands"], known.get("say") or text, text, key=key)
+            return
+        if known and dry:
+            print(f"learned: {json.dumps(known['commands'], ensure_ascii=False)}")
+            return
 
-    if not dry:
-        notify("Working on it", f"“{text}”", "󰚩", 4000)
-    plan, error = ask_model(text, history)
-    if plan is None:
-        log("no plan: %s", error)
-        try:
-            import urllib.request
-            req = urllib.request.Request(
-                "http://127.0.0.1:8765/state",
-                data=json.dumps({"state": "IDLE"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            urllib.request.urlopen(req, timeout=0.2).close()
-        except Exception:
-            pass
-        notify("Couldn't work that out", f"{error} — “{text}”", "󰀦")
-        return
+        if not dry:
+            notify("Working on it", f"“{text}”", "󰚩", 4000)
+        plan, error = ask_model(text, history)
+        if plan is None:
+            log("no plan: %s", error)
+            notify("Couldn't work that out", f"{error} — “{text}”", "󰀦")
+            if not dry:
+                speak("Sorry, I hit a snag trying to answer that!", emotion="surprised")
+            return
 
-    kind = plan.get("kind")
-    say = str(plan.get("say", "")).strip() or text
-    emotion = str(plan.get("emotion") or "neutral").strip().lower()
-    remember_turn(text, say)
-    if kind in ("answer", "run", "report"):
-        try:
-            mp = pathlib.Path.home() / ".local/share/teto/memory.json"
-            mp.parent.mkdir(parents=True, exist_ok=True)
-            mem = json.loads(mp.read_text()) if mp.is_file() else {"name": "", "facts": [], "recent_topics": []}
-            topics = [x for x in (mem.get("recent_topics") or []) if x.get("topic") != text[:80]]
-            topics.append({"date": __import__("datetime").date.today().isoformat(), "topic": text[:80]})
-            mem["recent_topics"] = topics[-10:]
-            mp.write_text(json.dumps(mem, indent=2, ensure_ascii=False))
-        except Exception:
-            pass
+        kind = plan.get("kind")
+        raw_say = plan.get("say") or plan.get("reply") or plan.get("response") or plan.get("message") or ""
+        say = str(raw_say).strip() or text
+        has_model_say = bool(str(raw_say).strip())
+        emotion = str(plan.get("emotion") or "neutral").strip().lower()
+        remember_turn(text, say)
+        if kind in ("answer", "run", "report"):
+            try:
+                mp = pathlib.Path.home() / ".local/share/teto/memory.json"
+                mp.parent.mkdir(parents=True, exist_ok=True)
+                mem = json.loads(mp.read_text()) if mp.is_file() else {"name": "", "facts": [], "recent_topics": []}
+                topics = [x for x in (mem.get("recent_topics") or []) if x.get("topic") != text[:80]]
+                topics.append({"date": __import__("datetime").date.today().isoformat(), "topic": text[:80]})
+                mem["recent_topics"] = topics[-10:]
+                mp.write_text(json.dumps(mem, indent=2, ensure_ascii=False))
+            except Exception:
+                pass
 
-    # A plan that leaned on the conversation is not safe to file under its
-    # wording alone: "close them" resolves only against the turn before it, and
-    # replaying that later, cold, would act on whatever happened to be open.
-    if history:
-        log("context-dependent, so not learning %s", shown(key))
-        key = None
-    log("plan %s: %s", kind, json.dumps(plan.get("commands") or plan.get("command"), ensure_ascii=False)
-        if (plan.get("commands") or plan.get("command")) else shown(plan.get("say", "")))
+        # A plan that leaned on the conversation is not safe to file under its
+        # wording alone: "close them" resolves only against the turn before it, and
+        # replaying that later, cold, would act on whatever happened to be open.
+        if history:
+            log("context-dependent, so not learning %s", shown(key))
+            key = None
+        log("plan %s: %s", kind, json.dumps(plan.get("commands") or plan.get("command"), ensure_ascii=False)
+            if (plan.get("commands") or plan.get("command")) else shown(plan.get("say", "")))
 
-    if dry:
-        print(json.dumps(plan, ensure_ascii=False))
-        for argv in ([plan["command"]] if plan.get("command") else plan.get("commands") or []):
-            reason = vet(argv)
-            print("   ", "REFUSED:" if reason else "allowed:", " ".join(argv), f"({reason})" if reason else "")
-        return
+        if dry:
+            print(json.dumps(plan, ensure_ascii=False))
+            for argv in ([plan["command"]] if plan.get("command") else plan.get("commands") or []):
+                reason = vet(argv)
+                print("   ", "REFUSED:" if reason else "allowed:", " ".join(argv), f"({reason})" if reason else "")
+            return
 
-    # What gets spoken: answers, questions back, and things that went wrong.
-    # Not confirmations - a browser opening announces itself by opening, and
-    # narrating every action is what makes an assistant tiring to live with.
-    if kind in ("answer", "clarify"):
-        notify(agent_name() if kind == "answer" else "Need more detail", say,
-               "󰚩" if kind == "answer" else "󰋗", 10000)
-        speak(say, emotion=emotion)
-        return
+        if kind in ("answer", "clarify"):
+            notify(agent_name() if kind == "answer" else "Need more detail", say,
+                   "󰚩" if kind == "answer" else "󰋗", 10000)
+            speak(say, emotion=emotion)
+            return
 
-    if kind == "report":
-        report(plan.get("command") or [], say, text, key=key)
-        return
+        if kind == "report":
+            cmd = plan.get("command")
+            if not cmd and isinstance(plan.get("commands"), list) and plan["commands"]:
+                cmd = plan["commands"][0]
+            if (not isinstance(cmd, list) or not cmd) and has_model_say:
+                notify(agent_name(), say, "󰚩", 10000)
+                speak(say, emotion=emotion)
+                return
+            report(cmd or [], say, text, key=key, emotion=emotion)
+            return
 
-    if kind == "run":
-        # Only a plan that actually ran is worth keeping: a refusal or a command
-        # that failed on the spot is not something to repeat from memory.
-        execute(plan.get("commands") or [], say, text, key=key)
-        return
+        if kind == "run":
+            cmds = plan.get("commands") or []
+            if not cmds and has_model_say:
+                notify(agent_name(), say, "󰚩", 10000)
+                speak(say, emotion=emotion)
+                return
+            # Only a plan that actually ran is worth keeping: a refusal or a command
+            # that failed on the spot is not something to repeat from memory.
+            execute(cmds, say, text, key=key, emotion=emotion)
+            return
 
-    notify("Couldn't work that out", f"“{text}”", "󰀦")
+        if has_model_say:
+            notify(agent_name(), say, "󰚩", 10000)
+            speak(say, emotion=emotion)
+            return
+
+        notify("Couldn't work that out", f"“{text}”", "󰀦")
+        speak("Hmm, I couldn't quite work that out.", emotion="neutral")
+    finally:
+        if not dry:
+            _emit_idle()
 
 
 if __name__ == "__main__":

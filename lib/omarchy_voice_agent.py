@@ -250,6 +250,7 @@ def _bump_stats(prompt_chars, reply_chars):
 
 def _ask_ollama(prompt, timeout):
     """Opt-in local brain (voice command: "use the local brain"). Returns text or None."""
+    import sys
     import urllib.request
     try:
         model = os.environ.get("TETO_OLLAMA_MODEL", "").strip()
@@ -259,16 +260,22 @@ def _ask_ollama(prompt, timeout):
             if not models:
                 return None
             model = models[0]["name"]
-        payload = {"model": model, "prompt": prompt, "stream": False,
-                   "options": {"temperature": 0.6}}
+        local_prompt = prompt
+        payload = {"model": model, "prompt": local_prompt, "stream": False,
+                   "options": {"temperature": 0.6, "num_ctx": 8192}}
         if "JSON" in prompt:
+            payload["prompt"] = (
+                prompt
+                + '\nRemember: for normal chat or greetings, return {"kind":"answer","say":"<short reply>","emotion":"happy"}.'
+            )
             payload["format"] = "json"
         body = json.dumps(payload).encode()
         req = urllib.request.Request("http://127.0.0.1:11434/api/generate", data=body,
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read()).get("response", "").strip() or None
-    except Exception:
+    except Exception as exc:
+        print(f"omarchy-voice: ollama fallback ({exc})", file=sys.stderr, flush=True)
         return None
 
 
