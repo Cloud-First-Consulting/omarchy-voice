@@ -18,6 +18,10 @@ REQUIRED = {
     "claude": [("--tools", ""), ("--restricted",), ("--strict-mcp-config",),
                ("--setting-sources", ""), ("--permission-mode", "manual"),
                ("--max-turns", "1")],
+    # agy is a sandboxed one-shot print, not fully tool-free; these flags
+    # must stay so it can never run interactively or outside the sandbox.
+    "agy": [("--print",), ("--sandbox",), ("--disable-slash-commands",),
+            ("--output-format", "text")],
 }
 
 
