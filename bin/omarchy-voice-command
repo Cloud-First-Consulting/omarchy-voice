@@ -419,6 +419,12 @@ dispatch() {
     return
   fi
 
+  # Stop current speech playback immediately without sleeping the wake listener.
+  if [[ $t =~ ^(stop\ talking|shut\ up|be\ quiet|hush|silence|stop\ speaking|cancel\ speech)$ ]]; then
+    curl -fsS -m 0.4 -X POST "http://127.0.0.1:8765/stop" >/dev/null 2>&1 || true
+    return
+  fi
+
   # Checked against the raw sentence, before normalization strips a leading
   # misheard name: telling it to stop must work whichever side the name falls
   # on, and must never be mistaken for the "stop" that cancels a recording.
