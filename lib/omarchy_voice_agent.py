@@ -264,7 +264,14 @@ def _ask_ollama(prompt, timeout):
                 chosen = (TETO_CONF / "ollama_model").read_text().strip()
             except OSError:
                 chosen = ""
-            model = chosen if chosen in available else available[0]
+            vision_keys = ("vl", "llava", "moondream", "minicpm-v", "vision", "bakllava")
+            if chosen in available:
+                model = chosen
+            else:
+                model = next(
+                    (m for m in available if not any(k in m.lower() for k in vision_keys)),
+                    available[0],
+                )
         local_prompt = prompt
         payload = {"model": model, "prompt": local_prompt, "stream": False,
                    "keep_alive": "15m",
