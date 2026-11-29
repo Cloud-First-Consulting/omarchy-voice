@@ -204,8 +204,89 @@ def supports_required_flags(agent):
     return _flags_ok[agent]
 
 
+TETO_DATA = pathlib.Path.home() / ".local/share/teto"
+TETO_CONF = pathlib.Path.home() / ".config/teto"
+
+
+def _memory_block():
+    """What Teto remembers about the user + current mood, prepended to every question."""
+    bits = []
+    try:
+        mood = (TETO_DATA / "mood").read_text().strip()
+        if mood:
+            bits.append(f"Your current mood is {mood}; let it subtly color your spoken tone.")
+    except Exception:
+        pass
+    try:
+        mem = json.loads((TETO_DATA / "memory.json").read_text())
+    except Exception:
+        mem = {}
+    if mem.get("name"):
+        bits.append(f"The user's name is {mem['name']}.")
+    for fact in (mem.get("facts") or [])[-12:]:
+        bits.append(str(fact))
+    topics = (mem.get("recent_topics") or [])[-5:]
+    if topics:
+        bits.append("Recent topics you talked about: " + "; ".join(f"{t.get('date','')}: {t.get('topic','')}" for t in topics) + ".")
+    if not bits:
+        return ""
+    return "Context and memory (use naturally, only when relevant): " + " ".join(bits) + "\n\n"
+
+
+def _bump_stats(prompt_chars, reply_chars):
+    path = TETO_DATA / "stats.json"
+    try:
+        stats = json.loads(path.read_text())
+    except Exception:
+        stats = {"since": int(__import__("time").time())}
+    stats["ai_calls"] = int(stats.get("ai_calls", 0)) + 1
+    stats["ai_chars"] = int(stats.get("ai_chars", 0)) + prompt_chars + reply_chars
+    try:
+        TETO_DATA.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(stats))
+    except OSError:
+        pass
+
+
+def _ask_ollama(prompt, timeout):
+    """Opt-in local brain (voice command: "use the local brain"). Returns text or None."""
+    import urllib.request
+    try:
+        model = os.environ.get("TETO_OLLAMA_MODEL", "").strip()
+        if not model:
+            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=2) as r:
+                models = json.loads(r.read()).get("models") or []
+            if not models:
+                return None
+            model = models[0]["name"]
+        payload = {"model": model, "prompt": prompt, "stream": False,
+                   "options": {"temperature": 0.6}}
+        if "JSON" in prompt:
+            payload["format"] = "json"
+        body = json.dumps(payload).encode()
+        req = urllib.request.Request("http://127.0.0.1:11434/api/generate", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read()).get("response", "").strip() or None
+    except Exception:
+        return None
+
+
 def ask(prompt, model=None, timeout=60):
     """Put one question to the agent. Returns (reply_text, error)."""
+    prompt = _memory_block() + prompt
+
+    try:
+        brain = (TETO_CONF / "brain").read_text().strip()
+    except OSError:
+        brain = ""
+    if brain == "ollama":
+        local = _ask_ollama(prompt, timeout)
+        if local:
+            _bump_stats(0, 0)  # local brain costs no cloud tokens
+            return local, None
+        # fall through to the cloud agent if the local one is unavailable
+
     agent, note = resolve()
     if agent is None:
         return None, note
@@ -236,4 +317,5 @@ def ask(prompt, model=None, timeout=60):
             out = json.loads(out).get("result", "")
         except (json.JSONDecodeError, AttributeError):
             return None, f"could not read {agent}'s reply"
+    _bump_stats(len(prompt), len(out or ""))
     return out, None

@@ -98,6 +98,19 @@ emit_teto_state() {
     -d "{\"state\":\"$1\"}" "http://127.0.0.1:8765/state" >/dev/null 2>&1 || true
 }
 
+teto_action() {
+  local action=$1 emotion=${2:-neutral} duration=${3:-2.5}
+  curl -fsS -m 0.25 -X POST -H "Content-Type: application/json" \
+    -d "{\"action\":\"$action\",\"emotion\":\"$emotion\",\"duration\":$duration}" \
+    "http://127.0.0.1:8765/action" >/dev/null 2>&1 || true
+}
+
+teto_say_emotion() {
+  local emotion=$1
+  shift
+  TETO_EMOTION="$emotion" omarchy-voice-say "$*" >/dev/null 2>&1 || true
+}
+
 start() {
   recording_pid >/dev/null && return 0
 
@@ -509,6 +522,155 @@ dispatch() {
     else
       notify "No such theme" "“$name” — try: omarchy theme list" 󰀦
     fi
+    return
+  fi
+
+  # --- Kasane Teto local desktop actions (zero tokens) ---
+  case "$t" in
+    "play music"|"pause music"|"play pause"|"resume music"|"toggle music"|pause|resume)
+      curl -fsS -m 1.5 -X POST -H "Content-Type: application/json" -d '{"command":"play-pause"}' http://127.0.0.1:8765/media >/dev/null 2>&1 || true
+      ran "Toggled playback" "$raw"
+      return ;;
+    "next song"|"next track"|"skip song"|"skip track")
+      curl -fsS -m 1.5 -X POST -H "Content-Type: application/json" -d '{"command":"next"}' http://127.0.0.1:8765/media >/dev/null 2>&1 || true
+      ran "Next track" "$raw"
+      return ;;
+    "previous song"|"previous track"|"last song")
+      curl -fsS -m 1.5 -X POST -H "Content-Type: application/json" -d '{"command":"previous"}' http://127.0.0.1:8765/media >/dev/null 2>&1 || true
+      ran "Previous track" "$raw"
+      return ;;
+    "what song is this"|"whats playing"|"what's playing"|"current song")
+      local media_json title playing
+      media_json=$(curl -fsS -m 1.5 http://127.0.0.1:8765/media 2>/dev/null || echo '{}')
+      title=$(printf '%s' "$media_json" | jq -r '.title // empty' 2>/dev/null || true)
+      playing=$(printf '%s' "$media_json" | jq -r '.playing // false' 2>/dev/null || echo false)
+      if [[ -n $title ]]; then
+        teto_say_emotion happy "Right now that's $title."
+      elif [[ $playing == "true" ]]; then
+        teto_say_emotion happy "Music is playing, though the track title isn't exposed."
+      else
+        teto_say_emotion neutral "Nothing is playing right now."
+      fi
+      return ;;
+    "read clipboard"|"read what i copied"|"read copied"|"read that aloud")
+      local clip
+      clip=$(wl-paste --no-newline 2>/dev/null | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g' | cut -c1-600)
+      if [[ -n $clip ]]; then
+        teto_say_emotion happy "$clip"
+      else
+        teto_say_emotion annoyed "Your clipboard is empty right now!"
+      fi
+      return ;;
+    "summarize clipboard"|"summarize what i copied")
+      local clip
+      clip=$(wl-paste --no-newline 2>/dev/null | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g' | cut -c1-1500)
+      if [[ -n $clip ]]; then
+        omarchy-voice-plan "Summarize this clipboard text for me in one or two short spoken sentences: $clip"
+      else
+        teto_say_emotion annoyed "Nothing in your clipboard to summarize!"
+      fi
+      return ;;
+    pomodoro|"start pomodoro"|"focus timer"|"start focus timer")
+      omarchy reminder 25 "Focus session done! Time for a break." >/dev/null 2>&1 || true
+      teto_action celebrate excited 3.0
+      teto_say_emotion excited "Twenty-five minute focus timer started! Don't slack off!"
+      return ;;
+    "show reminders"|"my reminders"|"check reminders")
+      local rem_count
+      rem_count=$(omarchy reminder show --json 2>/dev/null | jq 'length' 2>/dev/null || echo 0)
+      if [[ ${rem_count:-0} -gt 0 ]]; then
+        omarchy reminder show >/dev/null 2>&1 || true
+        teto_say_emotion happy "You have $rem_count active reminder waiting."
+      else
+        teto_say_emotion neutral "No active reminders right now."
+      fi
+      return ;;
+    "clear reminders"|"cancel reminders")
+      omarchy reminder clear >/dev/null 2>&1 || true
+      teto_say_emotion happy "All reminders cleared!"
+      return ;;
+    "gpu temp"|"how hot is my gpu"|"check gpu"|"gpu status")
+      local gpu_line temp util mem_u mem_t
+      gpu_line=$(nvidia-smi --query-gpu=temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | head -n1 || true)
+      if [[ -n $gpu_line ]]; then
+        IFS=',' read -r temp util mem_u mem_t <<< "$gpu_line"
+        temp=${temp// /}; util=${util// /}; mem_u=${mem_u// /}; mem_t=${mem_t// /}
+        teto_say_emotion smug "Your RTX 3070 Ti is at ${temp} degrees Celsius, ${util} percent load, using ${mem_u} megabytes of VRAM."
+      else
+        teto_say_emotion annoyed "Couldn't read the GPU stats right now."
+      fi
+      return ;;
+    "check battery"|"battery level"|"how much battery"|"battery status")
+      local cap status
+      cap=$(cat /sys/class/power_supply/BAT0/capacity 2>/dev/null || true)
+      status=$(cat /sys/class/power_supply/BAT0/status 2>/dev/null || true)
+      if [[ -n $cap ]]; then
+        teto_say_emotion happy "Battery is at ${cap} percent and ${status,,}."
+      else
+        teto_say_emotion neutral "No battery sensor found on this system."
+      fi
+      return ;;
+    "check ram"|"check memory"|"memory usage"|"ram usage")
+      local mem_used mem_total
+      read -r mem_used mem_total < <(free -m | awk '/^Mem:/ { printf "%.1f %.1f", $3/1024, $2/1024 }')
+      teto_say_emotion neutral "You're using ${mem_used} gigabytes out of ${mem_total} gigabytes of RAM."
+      return ;;
+    "coding mode"|"work mode")
+      hyprctl dispatch workspace 1 >/dev/null 2>&1 || true
+      omarchy launch terminal >/dev/null 2>&1 || true
+      teto_action celebrate excited 3.0
+      teto_say_emotion excited "Coding mode ready! Let's crush some bugs!"
+      return ;;
+    "gaming mode"|"game mode")
+      hyprctl dispatch workspace 4 >/dev/null 2>&1 || true
+      teto_action sleep sleepy 0
+      teto_say_emotion happy "Gaming mode! Have fun, and don't lose!"
+      return ;;
+    "chill mode"|"study mode")
+      omarchy toggle nightlight >/dev/null 2>&1 || true
+      teto_action nod sleepy 2.0
+      teto_say_emotion sleepy "Chill mode on. Cozy vibes only."
+      return ;;
+    dance|"dance for me")
+      teto_action dance happy 8.0
+      teto_say_emotion happy "Watch these moves!"
+      return ;;
+    wave|"wave at me")
+      teto_action wave happy 2.4
+      teto_say_emotion happy "Hey there!"
+      return ;;
+    celebrate|cheer)
+      teto_action celebrate excited 3.2
+      teto_say_emotion excited "Woohoo! Nice work!"
+      return ;;
+    "nap time"|"sleep mode"|"take a nap")
+      teto_action sleep sleepy 0
+      teto_say_emotion sleepy "Alright, taking a quick nap..."
+      return ;;
+    "wake up"|"wake up teto")
+      teto_action wake happy 2.0
+      teto_say_emotion happy "I'm awake! Ready to go!"
+      return ;;
+  esac
+
+  local timer_re='^(start|set)( a)? ([a-z0-9-]+) minute(s)? (timer|reminder)( for (.+))?$'
+  if [[ $t =~ $timer_re ]]; then
+    local mins_word=${BASH_REMATCH[3]}
+    local label=${BASH_REMATCH[7]:-"Timer finished!"}
+    local mins
+    mins=$(word_to_digit "$mins_word")
+    if [[ $mins =~ ^[0-9]+$ ]] && (( mins > 0 )); then
+      omarchy reminder "$mins" "$label" >/dev/null 2>&1 || true
+      teto_action celebrate excited 2.8
+      teto_say_emotion happy "Got it! Set a ${mins} minute timer."
+      return
+    fi
+  fi
+
+  # Local Teto skills (todos, notes, memory, OCR, app launcher, user skills...).
+  # Exit 0 means it was handled and spoken; anything else goes to the planner.
+  if command -v teto-skill >/dev/null 2>&1 && teto-skill "$raw" "$t"; then
+    emit_teto_state "IDLE"
     return
   fi
 

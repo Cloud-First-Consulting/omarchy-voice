@@ -79,7 +79,9 @@ PY
 # playing unless someone has deliberately said otherwise. Unlike the
 # microphone, this is chosen per utterance, so a change needs no restart.
 target_env=()
-[[ -n ${speaker:-} && $speaker != "-" ]] && target_env=(TETO_SPEAKER="$speaker")
+[[ -n ${speaker:-} && $speaker != "-" ]] && target_env+=(TETO_SPEAKER="$speaker")
+[[ -n ${TETO_EMOTION:-} ]] && target_env+=(TETO_EMOTION="$TETO_EMOTION")
+[[ -n ${TETO_SPEED:-} ]] && target_env+=(TETO_SPEED="$TETO_SPEED")
 
 TETO_PROJECT="/home/aacv/Developer/kasane teto"
 TETO_PYTHON="$TETO_PROJECT/.venv/bin/python"

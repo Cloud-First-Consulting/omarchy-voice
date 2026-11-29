@@ -120,18 +120,18 @@ WINDOW_TITLES
 {history}
 Reply with ONE JSON object and nothing else. No markdown fence, no commentary.
 
-  {{"kind": "run", "say": "<3-6 word confirmation>", "commands": [["prog","arg"], ...]}}
+  {{"kind": "run", "say": "<3-6 word confirmation>", "emotion": "happy|smug|surprised|annoyed|sleepy|excited|neutral", "commands": [["prog","arg"], ...]}}
       Do something. Each command is an argv array, never a shell string.
       Use several array entries for a multi-step request.
 
-  {{"kind": "report", "say": "<what you are checking>", "command": ["prog","arg"]}}
+  {{"kind": "report", "say": "<what you are checking>", "emotion": "happy|smug|surprised|annoyed|sleepy|excited|neutral", "command": ["prog","arg"]}}
       Answer a question about live state by running one command; its output is
       shown to the user. Use for weather, disk, battery, uptime, date.
 
-  {{"kind": "answer", "say": "<one or two sentences>"}}
+  {{"kind": "answer", "say": "<one or two sentences>", "emotion": "happy|smug|surprised|annoyed|sleepy|excited|neutral"}}
       Answer from your own knowledge. No command is run.
 
-  {{"kind": "clarify", "say": "<what you need to know>"}}
+  {{"kind": "clarify", "say": "<what you need to know>", "emotion": "happy|smug|surprised|annoyed|sleepy|excited|neutral"}}
       The request is ambiguous or you cannot do it with the commands above.
 
 Rules:
@@ -217,7 +217,7 @@ def speakable(text):
     return out if len(out) <= 140 else ""
 
 
-def speak(text):
+def speak(text, emotion="neutral"):
     """Say something out loud, if speech is configured and available.
 
     Blocking on purpose. omarchy-voice-say holds the listener muted for as long
@@ -227,9 +227,11 @@ def speak(text):
     """
     if not text or not text.strip():
         return
+    env = os.environ.copy()
+    env["TETO_EMOTION"] = str(emotion or "neutral").strip().lower()
     try:
         subprocess.run(["omarchy-voice-say", text], check=False, timeout=45,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         log("could not speak: %s", exc)
 
@@ -692,7 +694,19 @@ def main():
 
     kind = plan.get("kind")
     say = str(plan.get("say", "")).strip() or text
+    emotion = str(plan.get("emotion") or "neutral").strip().lower()
     remember_turn(text, say)
+    if kind in ("answer", "run", "report"):
+        try:
+            mp = pathlib.Path.home() / ".local/share/teto/memory.json"
+            mp.parent.mkdir(parents=True, exist_ok=True)
+            mem = json.loads(mp.read_text()) if mp.is_file() else {"name": "", "facts": [], "recent_topics": []}
+            topics = [x for x in (mem.get("recent_topics") or []) if x.get("topic") != text[:80]]
+            topics.append({"date": __import__("datetime").date.today().isoformat(), "topic": text[:80]})
+            mem["recent_topics"] = topics[-10:]
+            mp.write_text(json.dumps(mem, indent=2, ensure_ascii=False))
+        except Exception:
+            pass
 
     # A plan that leaned on the conversation is not safe to file under its
     # wording alone: "close them" resolves only against the turn before it, and
@@ -716,7 +730,7 @@ def main():
     if kind in ("answer", "clarify"):
         notify(agent_name() if kind == "answer" else "Need more detail", say,
                "󰚩" if kind == "answer" else "󰋗", 10000)
-        speak(say)
+        speak(say, emotion=emotion)
         return
 
     if kind == "report":
