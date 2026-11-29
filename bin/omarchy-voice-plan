@@ -652,6 +652,52 @@ def show_learned():
             print(f"          {'REFUSED: ' if reason else ''}{' '.join(argv)}")
 
 
+_CMD_HINT_RE = re.compile(
+    r"\b(?:open|close|launch|start|stop|kill|switch|move|workspace|monitor|window|volume|"
+    r"brightness|bluetooth|wifi|theme|screenshot|wallpaper|background|terminal|browser|"
+    r"editor|files|zoom|fullscreen|lock|reboot|shutdown|restart|install|update|run|execute)\b",
+    re.IGNORECASE,
+)
+
+
+def _try_stream_local_chat(text: str) -> bool:
+    """Fast-path conversational queries through /chat/stream when brain == 'ollama'."""
+    import urllib.request
+    try:
+        brain = (pathlib.Path.home() / ".config/teto/brain").read_text().strip()
+    except OSError:
+        return False
+    if brain != "ollama" or _CMD_HINT_RE.search(text):
+        return False
+    try:
+        payload = json.dumps({"text": text, "emotion": "happy"}).encode()
+        req = urllib.request.Request(
+            "http://127.0.0.1:8765/chat/stream",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read())
+    except Exception:
+        return False
+    reply = str(data.get("reply") or "").strip()
+    if data.get("status") not in ("ok", "stopped") or not reply:
+        return False
+    remember_turn(text, reply)
+    try:
+        mp = pathlib.Path.home() / ".local/share/teto/memory.json"
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        mem = json.loads(mp.read_text()) if mp.is_file() else {"name": "", "facts": [], "recent_topics": []}
+        topics = [x for x in (mem.get("recent_topics") or []) if x.get("topic") != text[:80]]
+        topics.append({"date": datetime.date.today().isoformat(), "topic": text[:80]})
+        mem["recent_topics"] = topics[-10:]
+        mp.write_text(json.dumps(mem, indent=2, ensure_ascii=False))
+    except Exception:
+        pass
+    notify(agent_name(), reply, "󰚩", 10000)
+    return True
+
+
 def main():
     argv = sys.argv[1:]
 
@@ -702,6 +748,8 @@ def main():
             return
 
         if not dry:
+            if _try_stream_local_chat(text):
+                return
             notify("Working on it", f"“{text}”", "󰚩", 4000)
         plan, error = ask_model(text, history)
         if plan is None:
