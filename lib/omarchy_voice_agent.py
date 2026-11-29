@@ -267,6 +267,7 @@ def _ask_ollama(prompt, timeout):
             model = chosen if chosen in available else available[0]
         local_prompt = prompt
         payload = {"model": model, "prompt": local_prompt, "stream": False,
+                   "keep_alive": "15m",
                    "options": {"temperature": 0.6, "num_ctx": 8192}}
         if "JSON" in prompt:
             payload["prompt"] = (
