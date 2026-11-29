@@ -208,8 +208,8 @@ TETO_DATA = pathlib.Path.home() / ".local/share/teto"
 TETO_CONF = pathlib.Path.home() / ".config/teto"
 
 
-def _memory_block():
-    """What Teto remembers about the user + current mood, prepended to every question."""
+def _memory_block(query=""):
+    """What Teto remembers about the user + semantic RAG recall, prepended to every question."""
     bits = []
     try:
         mood = (TETO_DATA / "mood").read_text().strip()
@@ -223,11 +223,17 @@ def _memory_block():
         mem = {}
     if mem.get("name"):
         bits.append(f"The user's name is {mem['name']}.")
-    for fact in (mem.get("facts") or [])[-12:]:
-        bits.append(str(fact))
-    topics = (mem.get("recent_topics") or [])[-5:]
-    if topics:
-        bits.append("Recent topics you talked about: " + "; ".join(f"{t.get('date','')}: {t.get('topic','')}" for t in topics) + ".")
+    core_facts = [str(f) for f in (mem.get("facts") or [])[-4:]]
+    bits.extend(core_facts)
+    if query:
+        try:
+            import teto_rag
+            q_line = [ln.strip() for ln in str(query).splitlines() if ln.strip()][-1]
+            recalled = [r for r in teto_rag.recall(q_line, top_k=4) if r not in core_facts]
+            if recalled:
+                bits.append("Relevant recalled memories: " + " | ".join(recalled) + ".")
+        except Exception:
+            pass
     if not bits:
         return ""
     return "Context and memory (use naturally, only when relevant): " + " ".join(bits) + "\n\n"
@@ -264,12 +270,12 @@ def _ask_ollama(prompt, timeout):
                 chosen = (TETO_CONF / "ollama_model").read_text().strip()
             except OSError:
                 chosen = ""
-            vision_keys = ("vl", "llava", "moondream", "minicpm-v", "vision", "bakllava")
+            skip_keys = ("vl", "llava", "moondream", "minicpm-v", "vision", "bakllava", "embed", "nomic", "mxbai", "bge")
             if chosen in available:
                 model = chosen
             else:
                 model = next(
-                    (m for m in available if not any(k in m.lower() for k in vision_keys)),
+                    (m for m in available if not any(k in m.lower() for k in skip_keys)),
                     available[0],
                 )
         local_prompt = prompt
@@ -294,7 +300,7 @@ def _ask_ollama(prompt, timeout):
 
 def ask(prompt, model=None, timeout=60):
     """Put one question to the agent. Returns (reply_text, error)."""
-    prompt = _memory_block() + prompt
+    prompt = _memory_block(prompt) + prompt
 
     try:
         brain = (TETO_CONF / "brain").read_text().strip()
