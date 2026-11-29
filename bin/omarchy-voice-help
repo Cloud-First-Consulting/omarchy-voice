@@ -203,6 +203,14 @@ vet = vetting.vet
 
 
 def load_persona():
+    persona_override = pathlib.Path.home() / ".config/teto/persona"
+    try:
+        if persona_override.is_file():
+            target = pathlib.Path(persona_override.read_text().strip()).expanduser()
+            if target.is_file():
+                return target.read_text().strip()
+    except OSError:
+        pass
     default_path = pathlib.Path("/home/aacv/Developer/kasane teto/TETO_SYSTEM_PROMPT.md")
     cfg_path = pathlib.Path.home() / ".config/omarchy/voice-wake.json"
     prompt_path = default_path

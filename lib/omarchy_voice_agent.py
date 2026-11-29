@@ -259,7 +259,12 @@ def _ask_ollama(prompt, timeout):
                 models = json.loads(r.read()).get("models") or []
             if not models:
                 return None
-            model = models[0]["name"]
+            available = [m["name"] for m in models if m.get("name")]
+            try:
+                chosen = (TETO_CONF / "ollama_model").read_text().strip()
+            except OSError:
+                chosen = ""
+            model = chosen if chosen in available else available[0]
         local_prompt = prompt
         payload = {"model": model, "prompt": local_prompt, "stream": False,
                    "options": {"temperature": 0.6, "num_ctx": 8192}}

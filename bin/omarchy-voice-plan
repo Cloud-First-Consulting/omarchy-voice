@@ -154,7 +154,7 @@ Rules:
 - Do not ask which location the weather is for: wttr.in already knows where
   this machine is. Only pass a place when the user names one.
 
-Voice and manner. "say" is spoken aloud as Kasane Teto, following the persona
+Voice and manner. "say" is spoken aloud in character, following the persona
 instructions at the top of this prompt:
 
 - Concise: 1 to 2 crisp sentences (strictly under 3 lines when spoken).
@@ -177,17 +177,21 @@ again. Do not repeat a question that has already been answered.
 
 
 def agent_name():
-    """What to call it in a notification, taken from the configured wake words.
-
-    The name lives in one place - "hey marvin" in voice-wake.json - so renaming
-    the assistant does not leave an older name behind in the corner of a screen.
-    """
+    """What to call it in a notification, taken from the active character or wake words."""
+    try:
+        ch = (pathlib.Path.home() / ".config/teto/character").read_text().strip().lower()
+        if ch == "miku":
+            return "Miku"
+        if ch == "teto":
+            return "Teto"
+    except OSError:
+        pass
     try:
         config = json.loads(CONFIG.read_text())
     except (OSError, json.JSONDecodeError):
-        return "Marvin"
-    words = (config.get("wake_words") or ["marvin"])[0].split()
-    return words[-1].capitalize() if words else "Marvin"
+        return "Teto"
+    words = (config.get("wake_words") or ["teto"])[0].split()
+    return words[-1].capitalize() if words else "Teto"
 
 
 SYMBOLS = [
@@ -478,6 +482,14 @@ def open_windows():
 
 
 def load_persona():
+    persona_override = pathlib.Path.home() / ".config/teto/persona"
+    try:
+        if persona_override.is_file():
+            target = pathlib.Path(persona_override.read_text().strip()).expanduser()
+            if target.is_file():
+                return target.read_text().strip()
+    except OSError:
+        pass
     default_path = pathlib.Path("/home/aacv/Developer/kasane teto/TETO_SYSTEM_PROMPT.md")
     cfg_path = pathlib.Path.home() / ".config/omarchy/voice-wake.json"
     prompt_path = default_path
