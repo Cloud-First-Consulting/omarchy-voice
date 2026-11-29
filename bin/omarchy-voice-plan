@@ -481,13 +481,27 @@ def open_windows():
     return "\n".join(rows) or "(none)"
 
 
+ASMR_MODE_FILE = pathlib.Path.home() / ".config/teto/asmr_mode"
+ASMR_PERSONA_ADDENDUM = (
+    "ASMR mode is active: speak very softly, slowly, and warmly in short, soothing phrases "
+    "with gentle pauses (...). Avoid shouting, exclamation marks, or abrupt topic changes."
+)
+
+
+def _with_asmr_persona(text):
+    if not ASMR_MODE_FILE.is_file():
+        return text
+    clean = (text or "").strip()
+    return f"{clean}\n\n{ASMR_PERSONA_ADDENDUM}" if clean else ASMR_PERSONA_ADDENDUM
+
+
 def load_persona():
     persona_override = pathlib.Path.home() / ".config/teto/persona"
     try:
         if persona_override.is_file():
             target = pathlib.Path(persona_override.read_text().strip()).expanduser()
             if target.is_file():
-                return target.read_text().strip()
+                return _with_asmr_persona(target.read_text().strip())
     except OSError:
         pass
     default_path = pathlib.Path("/home/aacv/Developer/kasane teto/TETO_SYSTEM_PROMPT.md")
@@ -500,9 +514,9 @@ def load_persona():
     except Exception:
         pass
     try:
-        return prompt_path.read_text().strip()
+        return _with_asmr_persona(prompt_path.read_text().strip())
     except OSError:
-        return ""
+        return _with_asmr_persona("")
 
 
 def ask_model(text, history=()):
