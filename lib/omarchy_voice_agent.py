@@ -244,6 +244,18 @@ def _memory_block(query=""):
                 bits.append("Relevant recalled memories: " + " | ".join(recalled) + ".")
         except Exception:
             pass
+    try:
+        lang_cfg = json.loads((TETO_CONF / "language_mode.json").read_text())
+        if isinstance(lang_cfg, dict) and lang_cfg.get("enabled"):
+            t_lang = str(lang_cfg.get("target_lang") or "italian").capitalize()
+            n_lang = str(lang_cfg.get("native_lang") or "english").capitalize()
+            level = str(lang_cfg.get("level") or "beginner")
+            bits.append(
+                f"Bilingual practice mode is active: reply in {t_lang} ({level} level), "
+                f"and put the {n_lang} translation on the second line in parentheses like (translation)."
+            )
+    except Exception:
+        pass
     if not bits:
         return ""
     return "Context and memory (use naturally, only when relevant): " + " ".join(bits) + "\n\n"
