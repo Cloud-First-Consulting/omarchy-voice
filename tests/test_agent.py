@@ -129,6 +129,13 @@ class ToolFree(unittest.TestCase):
         self.assertIn("User: hello teto", blk)
         self.assertIn("Teto: hi there!", blk)
 
+    def test_select_agy_model_routes_fast_and_deep(self):
+        self.assertEqual(agent.select_agy_model("hi teto!"), "gemini-4-hydrogen-low")
+        self.assertEqual(
+            agent.select_agy_model("think hard and debug this traceback"),
+            "gemini-4-hydrogen-high",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

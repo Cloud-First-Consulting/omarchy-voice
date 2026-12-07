@@ -66,6 +66,26 @@ def _agy_bin():
     )
 
 
+_DEEP_REASONING_RE = re.compile(
+    r"\b(think\s+hard|deeply|debug|traceback|stack\s*trace|refactor|architecture|explain\s+in\s+detail|analyze|compare|design)\b",
+    re.I,
+) if "re" in globals() else None
+
+
+def select_agy_model(prompt):
+    import re
+    fast = os.environ.get("TETO_AGY_MODEL", "gemini-4-hydrogen-low")
+    deep = os.environ.get("TETO_AGY_DEEP_MODEL", "gemini-4-hydrogen-high")
+    text = str(prompt or "").strip()
+    if len(text) > 1600:
+        return deep
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    tail = lines[-1] if lines else text
+    if re.search(r"\b(think\s+hard|deeply|debug|traceback|stack\s*trace|refactor|architecture|explain\s+in\s+detail|analyze|compare|design)\b", tail, re.I):
+        return deep
+    return fast
+
+
 ADAPTERS = {
     # --tools "" removes every built-in tool; --restricted removes the ones
     # that run code or fetch and ignores the user's settings files as well;
@@ -95,7 +115,7 @@ ADAPTERS = {
         "argv": lambda p, m: [
             _agy_bin(),
             "--print", p,
-            "--model", os.environ.get("TETO_AGY_MODEL", "gemini-4-hydrogen-low"),
+            "--model", m or select_agy_model(p),
             "--disable-slash-commands",
             "--output-format", "text",
             "--sandbox",
@@ -424,7 +444,7 @@ def ask(prompt, model=None, timeout=60):
         )
 
     cwd = workdir()
-    argv = ADAPTERS[agent]["argv"](prompt, model if agent == "claude" else None)
+    argv = ADAPTERS[agent]["argv"](prompt, model if agent in ("claude", "agy") else None)
     assert not any(a in PERMISSIVE for a in argv), "a permissive flag reached an agent"
     try:
         # stdin closed, never inherited. Several of these read stdin when it is
