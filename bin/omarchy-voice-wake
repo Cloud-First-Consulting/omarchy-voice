@@ -726,10 +726,6 @@ def main():
 
             logging.info("woke on %s (%.3f, held %d frames)",
                          hit_key, hit_score, hit_frames)
-            if "miku" in hit_key.lower():
-                emit_teto_character("miku")
-            elif "teto" in hit_key.lower():
-                emit_teto_character("teto")
             above = {k: 0 for k in keys}
             last_wake = time.monotonic()
 
