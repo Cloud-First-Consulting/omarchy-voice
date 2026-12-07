@@ -331,6 +331,22 @@ def _memory_block(query=""):
         except Exception:
             pass
     try:
+        st = json.loads((TETO_CONF / "style.json").read_text())
+        if isinstance(st, dict):
+            s_bits = []
+            if st.get("verbosity") == "concise":
+                s_bits.append("keep replies extra short (1 sentence)")
+            elif st.get("verbosity") == "detailed":
+                s_bits.append("give thorough explanations")
+            if st.get("tone") in ("casual", "calm"):
+                s_bits.append(f"use a {st['tone']} tone")
+            if st.get("italian_mix") == "light":
+                s_bits.append("sprinkle in a light Italian phrase naturally")
+            if s_bits:
+                bits.append("Style preferences: " + ", ".join(s_bits) + ".")
+    except Exception:
+        pass
+    try:
         lang_cfg = json.loads((TETO_CONF / "language_mode.json").read_text())
         if isinstance(lang_cfg, dict) and lang_cfg.get("enabled"):
             t_lang = str(lang_cfg.get("target_lang") or "italian").capitalize()

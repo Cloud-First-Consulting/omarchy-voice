@@ -675,18 +675,29 @@ _CMD_HINT_RE = re.compile(
 
 
 def _try_stream_local_chat(text: str) -> bool:
-    """Fast-path conversational queries through /chat/stream when brain == 'ollama'."""
+    """Fast-path conversational queries through /chat/stream (ollama) or /chat/stream-agy (agy)."""
     import urllib.request
     try:
         brain = (pathlib.Path.home() / ".config/teto/brain").read_text().strip()
     except OSError:
         return False
-    if brain != "ollama" or _CMD_HINT_RE.search(text):
+    if brain not in ("ollama", "agy") or _CMD_HINT_RE.search(text):
         return False
+    if brain == "agy":
+        try:
+            _repo_root = str(HERE.parent.parent)
+            if _repo_root not in sys.path:
+                sys.path.insert(0, _repo_root)
+            from bridge.agent_tools import needs_agent_tools
+            if needs_agent_tools(text):
+                return False
+        except Exception:
+            pass
+    endpoint = "/chat/stream" if brain == "ollama" else "/chat/stream-agy"
     try:
         payload = json.dumps({"text": text, "emotion": "happy"}).encode()
         req = urllib.request.Request(
-            "http://127.0.0.1:8765/chat/stream",
+            f"http://127.0.0.1:8765{endpoint}",
             data=payload,
             headers={"Content-Type": "application/json"},
         )
