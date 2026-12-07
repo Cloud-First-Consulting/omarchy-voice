@@ -764,6 +764,34 @@ def main():
         if not dry:
             if _try_stream_local_chat(text):
                 return
+            try:
+                _repo_root = str(HERE.parent.parent)
+                if _repo_root not in sys.path:
+                    sys.path.insert(0, _repo_root)
+                from bridge.agent_tools import needs_agent_tools
+                if needs_agent_tools(text):
+                    import urllib.request
+                    _req = urllib.request.Request(
+                        "http://127.0.0.1:8765/brain/agent",
+                        data=json.dumps({"goal": text, "speak": False}).encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(_req, timeout=45) as _resp:
+                        _ares = json.loads(_resp.read().decode("utf-8", errors="ignore"))
+                    _areply = str(_ares.get("reply") or "").strip()
+                    if _ares.get("status") == "ok" and _areply:
+                        remember_turn(text, _areply)
+                        _td = pathlib.Path.home() / ".local/share/teto"
+                        _td.mkdir(parents=True, exist_ok=True)
+                        _now_ts = __import__("time").time()
+                        with (_td / "chat.jsonl").open("a", encoding="utf-8") as _fh:
+                            _fh.write(json.dumps({"role": "user", "text": text, "at": _now_ts}, ensure_ascii=False) + "\n")
+                            _fh.write(json.dumps({"role": "assistant", "text": _areply, "at": _now_ts}, ensure_ascii=False) + "\n")
+                        notify("Kasane Teto", _areply, "󰚩", 10000)
+                        speak(_areply, emotion="proud")
+                        return
+            except Exception:
+                pass
             notify("Working on it", f"“{text}”", "󰚩", 4000)
         plan, error = ask_model(text, history)
         if plan is None:
