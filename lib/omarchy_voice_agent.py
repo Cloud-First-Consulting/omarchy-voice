@@ -305,6 +305,22 @@ def _memory_block(query=""):
         bits.append(f"The user's name is {mem['name']}.")
     core_facts = [str(f) for f in (mem.get("facts") or [])[-6:]]
     bits.extend(core_facts)
+    try:
+        eps = json.loads((TETO_DATA / "episodes.json").read_text())
+        if isinstance(eps, list) and eps:
+            ep_texts = [str(e.get("summary") or "").strip() for e in eps[-2:] if isinstance(e, dict) and e.get("summary")]
+            if ep_texts:
+                bits.append("Recent episodes: " + " | ".join(ep_texts) + ".")
+    except Exception:
+        pass
+    try:
+        goals = json.loads((TETO_DATA / "goals.json").read_text())
+        if isinstance(goals, list) and goals:
+            open_g = [str(g.get("text") or "").strip() for g in goals if isinstance(g, dict) and g.get("status", "open") == "open"][-3:]
+            if open_g:
+                bits.append("User's active goals: " + "; ".join(open_g) + ".")
+    except Exception:
+        pass
     if query:
         try:
             import teto_rag
