@@ -76,5 +76,37 @@ class ToolFree(unittest.TestCase):
                 self.assertNotIn(name, agent.ADAPTERS)
 
 
+    def test_cloud_failure_extracts_json_stdout_and_falls_back_to_ollama(self):
+        from unittest import mock
+        import subprocess
+        fake_proc = subprocess.CompletedProcess(
+            args=["claude"], returncode=1,
+            stdout='{"is_error": true, "result": "Not logged in"}', stderr=""
+        )
+        with mock.patch.object(agent, "resolve", return_value=("claude", "")), \
+             mock.patch.object(agent, "supports_required_flags", return_value=True), \
+             mock.patch.object(agent, "_memory_block", return_value=""), \
+             mock.patch.object(agent.subprocess, "run", return_value=fake_proc):
+            with mock.patch.object(agent, "_ask_ollama", return_value="fallback ok"):
+                reply, err = agent.ask("hello")
+                self.assertEqual(reply, "fallback ok")
+                self.assertIsNone(err)
+            with mock.patch.object(agent, "_ask_ollama", return_value=None):
+                reply, err = agent.ask("hello")
+                self.assertIsNone(reply)
+                self.assertIn("Not logged in", err)
+
+
+    def test_resolve_honors_teto_brain_over_unsupported_default(self):
+        from unittest import mock
+        with mock.patch.dict("os.environ", {"OMARCHY_VOICE_AGENT": ""}), \
+             mock.patch.object(agent, "_configured_brain", return_value="agy"), \
+             mock.patch.object(agent, "configured", return_value="copilot"), \
+             mock.patch.object(agent.shutil, "which", side_effect=lambda b: "/usr/bin/agy" if "agy" in str(b) else None):
+            chosen, note = agent.resolve()
+            self.assertEqual(chosen, "agy")
+            self.assertEqual(note, "")
+
+
 if __name__ == "__main__":
     unittest.main()

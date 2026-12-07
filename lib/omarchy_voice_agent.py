@@ -95,7 +95,7 @@ ADAPTERS = {
         "argv": lambda p, m: [
             _agy_bin(),
             "--print", p,
-            "--model", os.environ.get("TETO_AGY_MODEL", "gemini-3.8-flash-low"),
+            "--model", os.environ.get("TETO_AGY_MODEL", "gemini-4-hydrogen-low"),
             "--disable-slash-commands",
             "--output-format", "text",
             "--sandbox",
@@ -150,6 +150,13 @@ def configured():
         return ""
 
 
+def _configured_brain():
+    try:
+        return (TETO_CONF / "brain").read_text().strip()
+    except OSError:
+        return ""
+
+
 def resolve():
     """Which agent will answer, and why it is not the configured one if it is not.
 
@@ -157,7 +164,8 @@ def resolve():
     which case `note` is what to tell the user.
     """
     override = os.environ.get("OMARCHY_VOICE_AGENT", "").strip()
-    chosen = override or configured()
+    brain = _configured_brain()
+    chosen = override or (brain if brain in ADAPTERS else "") or configured()
 
     if chosen and chosen in ADAPTERS:
         bin_path = ADAPTERS[chosen]["argv"]("", None)[0]
@@ -167,14 +175,16 @@ def resolve():
     # Fall back rather than fail: an agent that cannot answer one question can
     # still be the user's agent for everything else, and the manual working is
     # worth more than being pedantic about which model wrote the sentence.
-    if shutil.which("claude"):
-        if not chosen:
-            return "claude", ""
-        if chosen in UNSUPPORTED:
-            return "claude", f"{chosen} {UNSUPPORTED[chosen]}; answered with claude"
-        if chosen not in ADAPTERS:
-            return "claude", f"{chosen} is not known here; answered with claude"
-        return "claude", f"{chosen} is not installed; answered with claude"
+    for fallback in ("claude", "agy"):
+        bin_path = ADAPTERS[fallback]["argv"]("", None)[0]
+        if shutil.which(bin_path) or pathlib.Path(bin_path).is_file():
+            if not chosen:
+                return fallback, ""
+            if chosen in UNSUPPORTED:
+                return fallback, f"{chosen} {UNSUPPORTED[chosen]}; answered with {fallback}"
+            if chosen not in ADAPTERS:
+                return fallback, f"{chosen} is not known here; answered with {fallback}"
+            return fallback, f"{chosen} is not installed; answered with {fallback}"
 
     if chosen in UNSUPPORTED:
         return None, f"{chosen} {UNSUPPORTED[chosen]}, and claude is not installed"
@@ -298,26 +308,59 @@ def _ask_ollama(prompt, timeout):
         return None
 
 
+def _extract_error_detail(proc):
+    """Extract a concise error message from stderr or JSON/text stdout."""
+    err_lines = (proc.stderr or "").strip().splitlines()
+    if err_lines:
+        return err_lines[-1][:120]
+    raw_out = (proc.stdout or "").strip()
+    if raw_out:
+        try:
+            parsed = json.loads(raw_out)
+            if isinstance(parsed, dict):
+                for key in ("error", "result", "message"):
+                    val = parsed.get(key)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip().splitlines()[-1][:120]
+        except (json.JSONDecodeError, TypeError):
+            pass
+        out_lines = raw_out.splitlines()
+        if out_lines:
+            return out_lines[-1][:120]
+    return "no output"
+
+
 def ask(prompt, model=None, timeout=60):
     """Put one question to the agent. Returns (reply_text, error)."""
     prompt = _memory_block(prompt) + prompt
 
-    try:
-        brain = (TETO_CONF / "brain").read_text().strip()
-    except OSError:
-        brain = ""
+    brain = _configured_brain()
+    tried_ollama = False
     if brain == "ollama":
+        tried_ollama = True
         local = _ask_ollama(prompt, timeout)
         if local:
             _bump_stats(0, 0)  # local brain costs no cloud tokens
             return local, None
         # fall through to the cloud agent if the local one is unavailable
 
+    def _fallback_or_error(err_msg):
+        if not tried_ollama:
+            local = _ask_ollama(prompt, timeout)
+            if local:
+                import sys
+                print(f"omarchy-voice: {err_msg}; fell back to local ollama", file=sys.stderr, flush=True)
+                _bump_stats(0, 0)
+                return local, None
+        return None, err_msg
+
     agent, note = resolve()
     if agent is None:
-        return None, note
+        return _fallback_or_error(note)
     if not supports_required_flags(agent):
-        return None, f"{agent} is installed but does not offer the flags needed to ask it without tools; not asking"
+        return _fallback_or_error(
+            f"{agent} is installed but does not offer the flags needed to ask it without tools; not asking"
+        )
 
     cwd = workdir()
     argv = ADAPTERS[agent]["argv"](prompt, model if agent == "claude" else None)
@@ -330,18 +373,17 @@ def ask(prompt, model=None, timeout=60):
         proc = subprocess.run(argv, capture_output=True, text=True, cwd=cwd,
                               timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        return None, f"{agent} took too long"
+        return _fallback_or_error(f"{agent} took too long")
     except OSError:
-        return None, f"{agent} could not be run"
+        return _fallback_or_error(f"{agent} could not be run")
     if proc.returncode != 0:
-        detail = (proc.stderr or "").strip().splitlines()
-        return None, f"{agent} failed: {detail[-1][:120] if detail else 'no output'}"
+        return _fallback_or_error(f"{agent} failed: {_extract_error_detail(proc)}")
 
     out = proc.stdout
     if ADAPTERS[agent]["envelope"] == "json":
         try:
             out = json.loads(out).get("result", "")
         except (json.JSONDecodeError, AttributeError):
-            return None, f"could not read {agent}'s reply"
+            return _fallback_or_error(f"could not read {agent}'s reply")
     _bump_stats(len(prompt), len(out or ""))
     return out, None
