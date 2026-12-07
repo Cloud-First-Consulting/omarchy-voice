@@ -779,6 +779,24 @@ def main():
         has_model_say = bool(str(raw_say).strip())
         emotion = str(plan.get("emotion") or "neutral").strip().lower()
         remember_turn(text, say)
+        try:
+            _td = pathlib.Path.home() / ".local/share/teto"
+            _td.mkdir(parents=True, exist_ok=True)
+            _chat_p = _td / "chat.jsonl"
+            _now_ts = __import__("time").time()
+            with _chat_p.open("a", encoding="utf-8") as _fh:
+                _fh.write(json.dumps({"role": "user", "text": text, "at": _now_ts}, ensure_ascii=False) + "\n")
+                _fh.write(json.dumps({"role": "assistant", "text": say, "at": _now_ts}, ensure_ascii=False) + "\n")
+            _lines = _chat_p.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if len(_lines) > 400:
+                _chat_p.write_text("\n".join(_lines[-400:]) + "\n", encoding="utf-8")
+            _repo_root = str(HERE.parent.parent)
+            if _repo_root not in sys.path:
+                sys.path.insert(0, _repo_root)
+            from bridge.brain_context import auto_remember_text
+            auto_remember_text(text)
+        except Exception:
+            pass
         if kind in ("answer", "run", "report"):
             try:
                 mp = pathlib.Path.home() / ".local/share/teto/memory.json"

@@ -218,9 +218,59 @@ TETO_DATA = pathlib.Path.home() / ".local/share/teto"
 TETO_CONF = pathlib.Path.home() / ".config/teto"
 
 
+def _live_context_line(max_age_s=120):
+    try:
+        import time
+        p = TETO_DATA / "live_context.json"
+        if not p.is_file():
+            return ""
+        data = json.loads(p.read_text())
+        if not isinstance(data, dict):
+            return ""
+        if time.time() - float(data.get("ts") or 0) > max_age_s:
+            return ""
+        return str(data.get("summary") or "").strip()
+    except Exception:
+        return ""
+
+
+def _recent_chat_block(max_turns=8, max_age_s=2700):
+    try:
+        import time
+        p = TETO_DATA / "chat.jsonl"
+        if not p.is_file():
+            return ""
+        cutoff = time.time() - max_age_s
+        turns = []
+        for raw_ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()[-40:]:
+            raw_ln = raw_ln.strip()
+            if not raw_ln:
+                continue
+            try:
+                obj = json.loads(raw_ln)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if float(obj.get("at") or 0) < cutoff:
+                continue
+            role = "User" if obj.get("role") == "user" else "Teto"
+            txt = " ".join(str(obj.get("text") or "").split()).strip()[:180]
+            if txt:
+                turns.append(f"{role}: {txt}")
+        if not turns:
+            return ""
+        return "Recent conversation:\n" + "\n".join(turns[-max_turns:]) + "\n\n"
+    except Exception:
+        return ""
+
+
 def _memory_block(query=""):
-    """What Teto remembers about the user + semantic RAG recall, prepended to every question."""
+    """What Teto remembers about the user + semantic RAG recall + live context + recent turns."""
     bits = []
+    live_line = _live_context_line()
+    if live_line:
+        bits.append(f"Live desktop state: {live_line}.")
     try:
         mood = (TETO_DATA / "mood").read_text().strip()
         if mood:
@@ -233,7 +283,7 @@ def _memory_block(query=""):
         mem = {}
     if mem.get("name"):
         bits.append(f"The user's name is {mem['name']}.")
-    core_facts = [str(f) for f in (mem.get("facts") or [])[-4:]]
+    core_facts = [str(f) for f in (mem.get("facts") or [])[-6:]]
     bits.extend(core_facts)
     if query:
         try:
@@ -256,9 +306,8 @@ def _memory_block(query=""):
             )
     except Exception:
         pass
-    if not bits:
-        return ""
-    return "Context and memory (use naturally, only when relevant): " + " ".join(bits) + "\n\n"
+    header = ("Context and memory (use naturally, only when relevant): " + " ".join(bits) + "\n\n") if bits else ""
+    return header + _recent_chat_block()
 
 
 def _bump_stats(prompt_chars, reply_chars):

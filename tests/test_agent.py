@@ -107,6 +107,28 @@ class ToolFree(unittest.TestCase):
             self.assertEqual(chosen, "agy")
             self.assertEqual(note, "")
 
+    def test_memory_block_includes_live_context_and_recent_chat(self):
+        import json
+        import tempfile
+        import time
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            (td / "live_context.json").write_text(
+                json.dumps({"ts": time.time(), "summary": "Time: 22:30 | Project: kasane teto [main]"}),
+                encoding="utf-8",
+            )
+            (td / "chat.jsonl").write_text(
+                json.dumps({"role": "user", "text": "hello teto", "at": time.time()}) + "\n"
+                + json.dumps({"role": "assistant", "text": "hi there!", "at": time.time()}) + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(agent, "TETO_DATA", td):
+                blk = agent._memory_block("what next?")
+        self.assertIn("Project: kasane teto [main]", blk)
+        self.assertIn("User: hello teto", blk)
+        self.assertIn("Teto: hi there!", blk)
+
 
 if __name__ == "__main__":
     unittest.main()
