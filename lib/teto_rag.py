@@ -370,6 +370,31 @@ def recall(query: str, top_k: int = 4, min_sim: float = 0.38, only_kind: str | N
     return [text for _sim, text in scored[:top_k]]
 
 
+_SNIPPET_PREFIX_RE = re.compile(r"^(?:user|assistant):\s*|^\d{4}-\d{2}-\d{2}:\s*", re.I)
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9 ]+", "", re.sub(r"\s+", " ", str(text or "").lower())).strip()
+
+
+def recall_context(query: str, top_k: int = 4, min_sim: float = 0.6, min_chars: int = 20) -> list[str]:
+    """Snippets worth putting in a prompt: clearly related, not fragments, not the question echoed back.
+
+    nomic-embed scores almost everything above 0.4, so the bare recall() default lets noise in.
+    """
+    q = _norm(query)
+    kept: list[str] = []
+    for text in recall(query, top_k=top_k + 4, min_sim=min_sim):
+        body = _SNIPPET_PREFIX_RE.sub("", str(text)).strip()
+        nb = _norm(body)
+        if len(body) < min_chars or (q and (nb == q or (nb in q) or (q in nb and len(nb) < len(q) + 25))):
+            continue
+        kept.append(text)
+        if len(kept) >= top_k:
+            break
+    return kept
+
+
 def append_daily_note(note_text: str, heading: str = "## Voice Notes") -> dict:
     """Append a timestamped bullet to today's Obsidian daily note and refresh the index."""
     clean = re.sub(r"\s+", " ", str(note_text or "")).strip()

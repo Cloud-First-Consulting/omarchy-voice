@@ -53,8 +53,10 @@ are told not to.
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
+import time
 
 from omarchy_voice_rundir import private_dir, run_dir
 
@@ -237,6 +239,35 @@ def supports_required_flags(agent):
 TETO_DATA = pathlib.Path.home() / ".local/share/teto"
 TETO_CONF = pathlib.Path.home() / ".config/teto"
 
+# When the cloud agent says it is out of credits or quota, every later question
+# would wait for the same refusal. Remember it for a while and go local instead.
+CLOUD_COOLDOWN_S = 1800
+_QUOTA_RE = re.compile(r"RESOURCE_EXHAUSTED|credits? balance is too low|\b429\b|quota", re.I)
+
+
+def _cooldown_file():
+    return TETO_DATA / "cloud_cooldown"
+
+
+def cloud_cooling_down(now=None):
+    try:
+        until = float(_cooldown_file().read_text().strip())
+    except (OSError, ValueError):
+        return False
+    return (time.time() if now is None else now) < until
+
+
+def note_cloud_failure(detail, now=None):
+    """Start the cooldown when the failure is a quota or credits refusal. Returns True if it did."""
+    if not _QUOTA_RE.search(str(detail or "")):
+        return False
+    try:
+        _cooldown_file().parent.mkdir(parents=True, exist_ok=True)
+        _cooldown_file().write_text(str((time.time() if now is None else now) + CLOUD_COOLDOWN_S))
+    except OSError:
+        return False
+    return True
+
 
 def _live_context_line(max_age_s=120):
     try:
@@ -254,15 +285,25 @@ def _live_context_line(max_age_s=120):
         return ""
 
 
-def _recent_chat_block(max_turns=8, max_age_s=2700):
+_TETO_PREFIX_RE = re.compile(r"^(?:Teto:\s*)+", re.I)
+REPLY_WINDOW_S = 120
+
+
+def _recent_chat_block(max_turns=8, max_age_s=2700, now=None):
+    """The user's recent messages, each with Teto's reply to it.
+
+    Her unprompted screen and webcam comments are left out: they crowd out the
+    actual conversation and teach the model to narrate. A reply is the last line
+    she said within two minutes of the message, so an "On it!" filler gives way
+    to the real answer, and a message logged twice is counted once.
+    """
     try:
-        import time
         p = TETO_DATA / "chat.jsonl"
         if not p.is_file():
             return ""
-        cutoff = time.time() - max_age_s
-        turns = []
-        for raw_ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()[-40:]:
+        cutoff = (time.time() if now is None else now) - max_age_s
+        pairs = []
+        for raw_ln in p.read_text(encoding="utf-8", errors="ignore").splitlines()[-120:]:
             raw_ln = raw_ln.strip()
             if not raw_ln:
                 continue
@@ -272,15 +313,26 @@ def _recent_chat_block(max_turns=8, max_age_s=2700):
                 continue
             if not isinstance(obj, dict):
                 continue
-            if float(obj.get("at") or 0) < cutoff:
+            at = float(obj.get("at") or 0)
+            if at < cutoff:
                 continue
-            role = "User" if obj.get("role") == "user" else "Teto"
-            txt = " ".join(str(obj.get("text") or "").split()).strip()[:180]
-            if txt:
-                turns.append(f"{role}: {txt}")
-        if not turns:
+            txt = _TETO_PREFIX_RE.sub("", " ".join(str(obj.get("text") or "").split())).strip()[:180]
+            if not txt:
+                continue
+            if obj.get("role") == "user":
+                if pairs and pairs[-1][0] == txt and not pairs[-1][1]:
+                    continue
+                pairs.append([txt, "", at])
+            elif pairs and at - pairs[-1][2] <= REPLY_WINDOW_S:
+                pairs[-1][1] = txt
+        lines = []
+        for user_txt, reply, _at in pairs[-max(1, max_turns // 2):]:
+            lines.append(f"User: {user_txt}")
+            if reply:
+                lines.append(f"Teto: {reply}")
+        if not lines:
             return ""
-        return "Recent conversation:\n" + "\n".join(turns[-max_turns:]) + "\n\n"
+        return "Recent conversation:\n" + "\n".join(lines) + "\n\n"
     except Exception:
         return ""
 
@@ -294,7 +346,7 @@ def _memory_block(query=""):
     try:
         mood = (TETO_DATA / "mood").read_text().strip()
         if mood:
-            bits.append(f"Your current mood is {mood}; let it subtly color your spoken tone.")
+            bits.append(f"Teto's own mood is {mood}. Let it only shade her tone; never mention the mood or these notes in a reply.")
     except Exception:
         pass
     try:
@@ -308,9 +360,13 @@ def _memory_block(query=""):
     try:
         eps = json.loads((TETO_DATA / "episodes.json").read_text())
         if isinstance(eps, list) and eps:
-            ep_texts = [str(e.get("summary") or "").strip() for e in eps[-2:] if isinstance(e, dict) and e.get("summary")]
+            ep_texts = [
+                f"({e.get('date') or 'earlier'}) {str(e.get('summary') or '').strip()}"
+                for e in eps[-2:]
+                if isinstance(e, dict) and e.get("summary")
+            ]
             if ep_texts:
-                bits.append("Recent episodes: " + " | ".join(ep_texts) + ".")
+                bits.append("Past episodes (may be out of date): " + " | ".join(ep_texts) + ".")
     except Exception:
         pass
     try:
@@ -325,7 +381,7 @@ def _memory_block(query=""):
         try:
             import teto_rag
             q_line = [ln.strip() for ln in str(query).splitlines() if ln.strip()][-1]
-            recalled = [r for r in teto_rag.recall(q_line, top_k=4) if r not in core_facts]
+            recalled = [r for r in teto_rag.recall_context(q_line, top_k=4) if r not in core_facts]
             if recalled:
                 bits.append("Relevant recalled memories: " + " | ".join(recalled) + ".")
         except Exception:
@@ -404,7 +460,7 @@ def _ask_ollama(prompt, timeout):
         local_prompt = prompt
         payload = {"model": model, "prompt": local_prompt, "stream": False,
                    "keep_alive": "15m",
-                   "options": {"temperature": 0.6, "num_ctx": 8192}}
+                   "options": {"temperature": 0.6, "num_ctx": 4096}}
         if "JSON" in prompt:
             payload["prompt"] = (
                 prompt
@@ -467,6 +523,9 @@ def ask(prompt, model=None, timeout=60):
                 return local, None
         return None, err_msg
 
+    if cloud_cooling_down():
+        return _fallback_or_error("cloud agent is out of credits; using the local brain")
+
     agent, note = resolve()
     if agent is None:
         return _fallback_or_error(note)
@@ -490,6 +549,7 @@ def ask(prompt, model=None, timeout=60):
     except OSError:
         return _fallback_or_error(f"{agent} could not be run")
     if proc.returncode != 0:
+        note_cloud_failure(f"{proc.stderr}\n{proc.stdout}")
         return _fallback_or_error(f"{agent} failed: {_extract_error_detail(proc)}")
 
     out = proc.stdout
