@@ -135,29 +135,24 @@ class ChatLogWriteTest(_DataDir):
         import importlib.machinery
         import importlib.util
 
-        bin_dir = pathlib.Path(__file__).resolve().parent.parent / "bin"
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+        bin_dir = repo / "omarchy-voice" / "bin"
         loader = importlib.machinery.SourceFileLoader("omarchy_voice_plan_test", str(bin_dir / "omarchy-voice-plan"))
         spec = importlib.util.spec_from_loader("omarchy_voice_plan_test", loader)
         self.plan = importlib.util.module_from_spec(spec)
         loader.exec_module(self.plan)
-        self.chat = self.data / ".local/share/teto/chat.jsonl"
 
-    def _rows(self):
-        return [json.loads(line) for line in self.chat.read_text().splitlines() if line.strip()]
+    def test_log_user_uses_the_bridge_writer(self):
+        import bridge.config as config
 
-    def test_the_same_line_is_written_once(self):
-        with mock.patch.object(pathlib.Path, "home", return_value=self.data):
-            self.plan.log_user_once("thank you")
-            self.plan.log_user_once("thank you")
-            self.plan.log_user_once("another question")
-        self.assertEqual([r["text"] for r in self._rows()], ["thank you", "another question"])
-        self.assertTrue(all(r["role"] == "user" for r in self._rows()))
+        with mock.patch.object(config, "_append_chat_log") as log:
+            self.plan.log_user("thank you")
+        log.assert_called_once_with("user", "thank you")
 
-    def test_an_old_duplicate_is_written_again(self):
-        import time
+    def test_a_bridge_failure_does_not_break_the_command(self):
+        import bridge.config as config
 
-        self.chat.parent.mkdir(parents=True)
-        self.chat.write_text(json.dumps({"role": "user", "text": "hello", "at": time.time() - 1000}) + "\n")
-        with mock.patch.object(pathlib.Path, "home", return_value=self.data):
-            self.plan.log_user_once("hello")
-        self.assertEqual([r["text"] for r in self._rows()], ["hello", "hello"])
+        with mock.patch.object(config, "_append_chat_log", side_effect=RuntimeError("db")):
+            self.plan.log_user("hello")

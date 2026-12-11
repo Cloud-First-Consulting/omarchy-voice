@@ -33,7 +33,8 @@ import tempfile
 
 # resolve() follows the symlink from ~/.local/bin back into the repo, so the
 # shared module is found however this was invoked.
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "lib"))
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
 import omarchy_voice_agent as agent  # noqa: E402
 import omarchy_voice_vet as vetting  # noqa: E402
 from omarchy_voice_rundir import run_dir  # noqa: E402
@@ -315,30 +316,20 @@ def load_history():
     return fresh[-HISTORY_TURNS:]
 
 
-def log_user_once(text: str, window_s: float = 180.0) -> None:
-    """Record what the user said once.
+def log_user(text: str) -> None:
+    """Record the user's line through the bridge's single chat-log writer.
 
-    /chat and /chat/stream log it themselves, and speak() logs the reply. Writing
-    the pair here as well is why each exchange appeared twice in the chat log.
+    The bridge owns dedupe, the chat store and mood observation; writing the
+    file here as well duplicated all three.
     """
     try:
-        path = pathlib.Path.home() / ".local/share/teto/chat.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        now = datetime.datetime.now().timestamp()
-        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-20:] if path.is_file() else []
-        for line in reversed(lines):
-            try:
-                obj = json.loads(line)
-            except (ValueError, TypeError):
-                continue
-            if obj.get("role") == "user" and obj.get("text") == text and now - float(obj.get("at") or 0) <= window_s:
-                return
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"role": "user", "text": text, "at": now}, ensure_ascii=False) + "\n")
-        kept = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        if len(kept) > 400:
-            path.write_text("\n".join(kept[-400:]) + "\n", encoding="utf-8")
-    except OSError:
+        repo_root = str(HERE.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from bridge.config import _append_chat_log
+
+        _append_chat_log("user", text)
+    except Exception:
         pass
 
 
@@ -819,7 +810,7 @@ def main():
                     _areply = str(_ares.get("reply") or "").strip()
                     if _ares.get("status") == "ok" and _areply:
                         remember_turn(text, _areply)
-                        log_user_once(text)
+                        log_user(text)
                         notify("Kasane Teto", _areply, "󰚩", 10000)
                         speak(_areply, emotion="proud")
                         return
@@ -840,7 +831,7 @@ def main():
         has_model_say = bool(str(raw_say).strip())
         emotion = str(plan.get("emotion") or "neutral").strip().lower()
         remember_turn(text, say)
-        log_user_once(text)
+        log_user(text)
         try:
             _repo_root = str(HERE.parent.parent)
             if _repo_root not in sys.path:
