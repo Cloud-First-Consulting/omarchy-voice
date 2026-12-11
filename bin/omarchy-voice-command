@@ -438,6 +438,15 @@ dispatch() {
     return
   fi
 
+  # Notes, to-dos, reminders, timers and the daily briefing are handled by Teto's
+  # bridge, which answers out loud itself. Anything it does not recognise falls through.
+  local intent_reply
+  intent_reply=$(jq -n --arg text "$raw" '{text: $text}' | curl -fsS -m 20 -X POST \
+    -H 'Content-Type: application/json' -d @- "http://127.0.0.1:8765/intent" 2>/dev/null) || intent_reply=""
+  if [[ $(jq -r '.handled // false' <<<"$intent_reply" 2>/dev/null) == true ]]; then
+    return
+  fi
+
   # Deliberate handoffs, so an agent is only ever started because you said so.
   # Cloud is checked first: "ask the cloud agent to ..." also matches the local
   # pattern, and the more specific reading is the one meant.
