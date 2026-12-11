@@ -242,11 +242,11 @@ def load_persona():
 
 def ask(question):
     prompt = PROMPT.format(reference=reference(), context=machine_context(),
-                           question=question)
+                           question="").rstrip()
     persona = load_persona()
     if persona:
         prompt = f"{persona}\n\n{prompt}"
-    result, error = agent.ask(prompt, model=MODEL, timeout=TIMEOUT)
+    result, error = agent.ask(prompt, query=question, model=MODEL, timeout=TIMEOUT)
     if error:
         return None, error
     result = re.sub(r"^```(?:json)?|```$", "", result.strip(), flags=re.M).strip()

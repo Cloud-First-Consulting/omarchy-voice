@@ -545,11 +545,11 @@ def ask_model(text, history=()):
                            for t in history)
         block = HISTORY_BLOCK.format(turns=turns)
     prompt = PROMPT.format(catalogue=CATALOGUE, windows=open_windows(),
-                           history=block, text=text)
+                           history=block, text="").rstrip()
     persona = load_persona()
     if persona:
         prompt = f"{persona}\n\n{prompt}"
-    result, error = agent.ask(prompt, model=MODEL, timeout=TIMEOUT)
+    result, error = agent.ask(prompt, query=text, model=MODEL, timeout=TIMEOUT)
     if error:
         return None, error
 

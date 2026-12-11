@@ -128,6 +128,32 @@ class PromptPrefixTest(unittest.TestCase):
         self.assertTrue(seen["prompt"].startswith("STATIC INSTRUCTIONS"))
         self.assertTrue(seen["prompt"].endswith("MEMORY BLOCK"))
 
+    def test_query_follows_memory_and_stays_last(self):
+        seen = {}
+
+        def fake_ollama(prompt, timeout):
+            seen["prompt"] = prompt
+            return "ok"
+
+        with mock.patch.object(agent, "_configured_brain", return_value="ollama"), \
+             mock.patch.object(agent, "_memory_block", return_value="MEMORY BLOCK"), \
+             mock.patch.object(agent, "_ask_ollama", fake_ollama):
+            agent.ask("STATIC", query="QUESTION")
+        self.assertEqual(seen["prompt"], "STATIC\n\nMEMORY BLOCK\n\nQUESTION")
+
+    def test_query_without_memory_is_still_last(self):
+        seen = {}
+
+        def fake_ollama(prompt, timeout):
+            seen["prompt"] = prompt
+            return "ok"
+
+        with mock.patch.object(agent, "_configured_brain", return_value="ollama"), \
+             mock.patch.object(agent, "_memory_block", return_value=""), \
+             mock.patch.object(agent, "_ask_ollama", fake_ollama):
+            agent.ask("STATIC", query="QUESTION")
+        self.assertEqual(seen["prompt"], "STATIC\n\nQUESTION")
+
 
 class ChatLogWriteTest(_DataDir):
     def setUp(self):

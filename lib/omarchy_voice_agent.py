@@ -499,15 +499,23 @@ def _extract_error_detail(proc):
     return "no output"
 
 
-def ask(prompt, model=None, timeout=60):
+def ask(prompt, model=None, timeout=60, *, query=None):
     """Put one question to the agent. Returns (reply_text, error).
 
-    The memory block goes after the prompt, so the static instructions stay an
-    identical prefix and Ollama can reuse its prefill cache across questions.
+    `prompt` is the static instruction block and `query` is the user's request.
+    Memory goes between them: the static prefix stays identical for Ollama's
+    prefill cache, and the question stays the last thing the model reads.
+    Without `query`, memory is appended after the prompt.
     """
-    memory = _memory_block(prompt)
-    if memory:
-        prompt = f"{prompt}\n\n{memory.rstrip()}"
+    memory = _memory_block(query if query is not None else prompt)
+    if query is not None:
+        parts = [str(prompt).rstrip()]
+        if memory:
+            parts.append(memory.rstrip())
+        parts.append(str(query).strip())
+        prompt = "\n\n".join(part for part in parts if part)
+    elif memory:
+        prompt = f"{str(prompt).rstrip()}\n\n{memory.rstrip()}"
 
     brain = _configured_brain()
     tried_ollama = False
