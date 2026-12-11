@@ -500,8 +500,14 @@ def _extract_error_detail(proc):
 
 
 def ask(prompt, model=None, timeout=60):
-    """Put one question to the agent. Returns (reply_text, error)."""
-    prompt = _memory_block(prompt) + prompt
+    """Put one question to the agent. Returns (reply_text, error).
+
+    The memory block goes after the prompt, so the static instructions stay an
+    identical prefix and Ollama can reuse its prefill cache across questions.
+    """
+    memory = _memory_block(prompt)
+    if memory:
+        prompt = f"{prompt}\n\n{memory.rstrip()}"
 
     brain = _configured_brain()
     tried_ollama = False

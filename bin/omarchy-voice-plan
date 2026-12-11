@@ -315,6 +315,33 @@ def load_history():
     return fresh[-HISTORY_TURNS:]
 
 
+def log_user_once(text: str, window_s: float = 180.0) -> None:
+    """Record what the user said once.
+
+    /chat and /chat/stream log it themselves, and speak() logs the reply. Writing
+    the pair here as well is why each exchange appeared twice in the chat log.
+    """
+    try:
+        path = pathlib.Path.home() / ".local/share/teto/chat.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        now = datetime.datetime.now().timestamp()
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-20:] if path.is_file() else []
+        for line in reversed(lines):
+            try:
+                obj = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if obj.get("role") == "user" and obj.get("text") == text and now - float(obj.get("at") or 0) <= window_s:
+                return
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"role": "user", "text": text, "at": now}, ensure_ascii=False) + "\n")
+        kept = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        if len(kept) > 400:
+            path.write_text("\n".join(kept[-400:]) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def remember_turn(said, reply):
     """Append this exchange, so the next sentence can be read as a reply to it."""
     turns = load_history()
@@ -792,12 +819,7 @@ def main():
                     _areply = str(_ares.get("reply") or "").strip()
                     if _ares.get("status") == "ok" and _areply:
                         remember_turn(text, _areply)
-                        _td = pathlib.Path.home() / ".local/share/teto"
-                        _td.mkdir(parents=True, exist_ok=True)
-                        _now_ts = __import__("time").time()
-                        with (_td / "chat.jsonl").open("a", encoding="utf-8") as _fh:
-                            _fh.write(json.dumps({"role": "user", "text": text, "at": _now_ts}, ensure_ascii=False) + "\n")
-                            _fh.write(json.dumps({"role": "assistant", "text": _areply, "at": _now_ts}, ensure_ascii=False) + "\n")
+                        log_user_once(text)
                         notify("Kasane Teto", _areply, "󰚩", 10000)
                         speak(_areply, emotion="proud")
                         return
@@ -818,17 +840,8 @@ def main():
         has_model_say = bool(str(raw_say).strip())
         emotion = str(plan.get("emotion") or "neutral").strip().lower()
         remember_turn(text, say)
+        log_user_once(text)
         try:
-            _td = pathlib.Path.home() / ".local/share/teto"
-            _td.mkdir(parents=True, exist_ok=True)
-            _chat_p = _td / "chat.jsonl"
-            _now_ts = __import__("time").time()
-            with _chat_p.open("a", encoding="utf-8") as _fh:
-                _fh.write(json.dumps({"role": "user", "text": text, "at": _now_ts}, ensure_ascii=False) + "\n")
-                _fh.write(json.dumps({"role": "assistant", "text": say, "at": _now_ts}, ensure_ascii=False) + "\n")
-            _lines = _chat_p.read_text(encoding="utf-8", errors="ignore").splitlines()
-            if len(_lines) > 400:
-                _chat_p.write_text("\n".join(_lines[-400:]) + "\n", encoding="utf-8")
             _repo_root = str(HERE.parent.parent)
             if _repo_root not in sys.path:
                 sys.path.insert(0, _repo_root)

@@ -84,6 +84,7 @@ class ToolFree(unittest.TestCase):
             stdout='{"is_error": true, "result": "Not logged in"}', stderr=""
         )
         with mock.patch.object(agent, "resolve", return_value=("claude", "")), \
+             mock.patch.object(agent, "cloud_cooling_down", return_value=False), \
              mock.patch.object(agent, "supports_required_flags", return_value=True), \
              mock.patch.object(agent, "_memory_block", return_value=""), \
              mock.patch.object(agent.subprocess, "run", return_value=fake_proc):

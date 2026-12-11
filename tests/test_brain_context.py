@@ -110,3 +110,54 @@ class RecallContextTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PromptPrefixTest(unittest.TestCase):
+    def test_memory_follows_the_static_prompt(self):
+        seen = {}
+
+        def fake_ollama(prompt, timeout):
+            seen["prompt"] = prompt
+            return "ok"
+
+        with mock.patch.object(agent, "_configured_brain", return_value="ollama"), \
+             mock.patch.object(agent, "_memory_block", return_value="MEMORY BLOCK\n"), \
+             mock.patch.object(agent, "_ask_ollama", fake_ollama):
+            reply, err = agent.ask("STATIC INSTRUCTIONS")
+        self.assertEqual((reply, err), ("ok", None))
+        self.assertTrue(seen["prompt"].startswith("STATIC INSTRUCTIONS"))
+        self.assertTrue(seen["prompt"].endswith("MEMORY BLOCK"))
+
+
+class ChatLogWriteTest(_DataDir):
+    def setUp(self):
+        super().setUp()
+        import importlib.machinery
+        import importlib.util
+
+        bin_dir = pathlib.Path(__file__).resolve().parent.parent / "bin"
+        loader = importlib.machinery.SourceFileLoader("omarchy_voice_plan_test", str(bin_dir / "omarchy-voice-plan"))
+        spec = importlib.util.spec_from_loader("omarchy_voice_plan_test", loader)
+        self.plan = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.plan)
+        self.chat = self.data / ".local/share/teto/chat.jsonl"
+
+    def _rows(self):
+        return [json.loads(line) for line in self.chat.read_text().splitlines() if line.strip()]
+
+    def test_the_same_line_is_written_once(self):
+        with mock.patch.object(pathlib.Path, "home", return_value=self.data):
+            self.plan.log_user_once("thank you")
+            self.plan.log_user_once("thank you")
+            self.plan.log_user_once("another question")
+        self.assertEqual([r["text"] for r in self._rows()], ["thank you", "another question"])
+        self.assertTrue(all(r["role"] == "user" for r in self._rows()))
+
+    def test_an_old_duplicate_is_written_again(self):
+        import time
+
+        self.chat.parent.mkdir(parents=True)
+        self.chat.write_text(json.dumps({"role": "user", "text": "hello", "at": time.time() - 1000}) + "\n")
+        with mock.patch.object(pathlib.Path, "home", return_value=self.data):
+            self.plan.log_user_once("hello")
+        self.assertEqual([r["text"] for r in self._rows()], ["hello", "hello"])
