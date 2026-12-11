@@ -397,6 +397,14 @@ dispatch() {
   local raw=$1 t
   t=$(strip_wake_debris "$(normalize "$raw")")
 
+  # Record the utterance once, before any handler claims it. The bridge
+  # dedupes when the same path (chat, planner, intent) also logs the turn.
+  if [[ ${OMARCHY_VOICE_DRY:-} != 1 ]]; then
+    jq -n --arg text "$raw" '{role: "user", text: $text}' | \
+      curl -fsS -m 1 -X POST -H 'Content-Type: application/json' -d @- \
+        "http://127.0.0.1:8765/log" >/dev/null 2>&1 || true
+  fi
+
   # Whisper regularly hands back the wake word on its own: vosk wakes on a
   # partial result, so the tail of the wake phrase lands in the recording that
   # follows it. Greet back instead of dropping silently.

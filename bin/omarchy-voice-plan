@@ -763,6 +763,10 @@ def main():
         sys.exit('usage: omarchy-voice-plan "<spoken sentence>" | --learned | --forget <phrase> | --forget-all')
 
     dry = os.environ.get("OMARCHY_VOICE_DRY") == "1"
+    if not dry:
+        # Log at entry so every planner path (learned, stream, agent) records it once;
+        # the bridge drops a copy the caller already wrote.
+        log_user(text)
 
     # The phrase as the table would have looked it up, so what is learned here is
     # keyed the same way the hand-written table is - "can you open the browser"
@@ -810,7 +814,6 @@ def main():
                     _areply = str(_ares.get("reply") or "").strip()
                     if _ares.get("status") == "ok" and _areply:
                         remember_turn(text, _areply)
-                        log_user(text)
                         notify("Kasane Teto", _areply, "󰚩", 10000)
                         speak(_areply, emotion="proud")
                         return
@@ -831,7 +834,6 @@ def main():
         has_model_say = bool(str(raw_say).strip())
         emotion = str(plan.get("emotion") or "neutral").strip().lower()
         remember_turn(text, say)
-        log_user(text)
         try:
             _repo_root = str(HERE.parent.parent)
             if _repo_root not in sys.path:
