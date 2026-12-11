@@ -171,14 +171,14 @@ class ChatLogWriteTest(_DataDir):
         loader.exec_module(self.plan)
 
     def test_log_user_uses_the_bridge_writer(self):
-        import bridge.config as config
+        import bridge.transcript as transcript
 
-        with mock.patch.object(config, "_append_chat_log") as log:
+        with mock.patch.object(transcript, "get_transcript") as get:
             self.plan.log_user("thank you")
-        log.assert_called_once_with("user", "thank you")
+        get.return_value.append.assert_called_once_with("user", "thank you")
 
     def test_a_bridge_failure_does_not_break_the_command(self):
-        import bridge.config as config
+        import bridge.transcript as transcript
 
-        with mock.patch.object(config, "_append_chat_log", side_effect=RuntimeError("db")):
+        with mock.patch.object(transcript, "get_transcript", side_effect=RuntimeError("db")):
             self.plan.log_user("hello")

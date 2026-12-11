@@ -317,18 +317,18 @@ def load_history():
 
 
 def log_user(text: str) -> None:
-    """Record the user's line through the bridge's single chat-log writer.
+    """Record the user's line through the bridge transcript writer.
 
-    The bridge owns dedupe, the chat store and mood observation; writing the
-    file here as well duplicated all three.
+    The transcript owns dedupe, the chat store and mood observation; writing
+    the file here as well duplicated all three.
     """
     try:
         repo_root = str(HERE.parent.parent)
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
-        from bridge.config import _append_chat_log
+        from bridge.transcript import get_transcript
 
-        _append_chat_log("user", text)
+        get_transcript().append("user", text)
     except Exception:
         pass
 
