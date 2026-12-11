@@ -154,6 +154,20 @@ def speak(text):
         pass
 
 
+def _emit_idle():
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            "http://127.0.0.1:8765/state",
+            data=json.dumps({"state": "IDLE"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.3).close()
+    except Exception:
+        pass
+
+
 def reference():
     try:
         out = subprocess.run(["omarchy-voice-reference", "--print"],
@@ -188,10 +202,51 @@ def machine_context():
 vet = vetting.vet
 
 
+ASMR_MODE_FILE = pathlib.Path.home() / ".config/teto/asmr_mode"
+ASMR_PERSONA_ADDENDUM = (
+    "ASMR mode is active: speak very softly, slowly, and warmly in short, soothing phrases "
+    "with gentle pauses (...). Avoid shouting, exclamation marks, or abrupt topic changes."
+)
+
+
+def _with_asmr_persona(text):
+    if not ASMR_MODE_FILE.is_file():
+        return text
+    clean = (text or "").strip()
+    return f"{clean}\n\n{ASMR_PERSONA_ADDENDUM}" if clean else ASMR_PERSONA_ADDENDUM
+
+
+def load_persona():
+    persona_override = pathlib.Path.home() / ".config/teto/persona"
+    try:
+        if persona_override.is_file():
+            target = pathlib.Path(persona_override.read_text().strip()).expanduser()
+            if target.is_file():
+                return _with_asmr_persona(target.read_text().strip())
+    except OSError:
+        pass
+    default_path = pathlib.Path("/home/aacv/Developer/kasane teto/TETO_SYSTEM_PROMPT.md")
+    cfg_path = pathlib.Path.home() / ".config/omarchy/voice-wake.json"
+    prompt_path = default_path
+    try:
+        cfg = json.loads(cfg_path.read_text())
+        if cfg.get("system_prompt"):
+            prompt_path = pathlib.Path(cfg["system_prompt"]).expanduser()
+    except Exception:
+        pass
+    try:
+        return _with_asmr_persona(prompt_path.read_text().strip())
+    except OSError:
+        return _with_asmr_persona("")
+
+
 def ask(question):
     prompt = PROMPT.format(reference=reference(), context=machine_context(),
-                           question=question)
-    result, error = agent.ask(prompt, model=MODEL, timeout=TIMEOUT)
+                           question="").rstrip()
+    persona = load_persona()
+    if persona:
+        prompt = f"{persona}\n\n{prompt}"
+    result, error = agent.ask(prompt, query=question, model=MODEL, timeout=TIMEOUT)
     if error:
         return None, error
     result = re.sub(r"^```(?:json)?|```$", "", result.strip(), flags=re.M).strip()
@@ -218,6 +273,9 @@ def main():
         print(f"omarchy-voice-help: {error}", file=sys.stderr)
         if not progress.finish("󰀦", "Omarchy", error):
             notify("Couldn't answer that", error, "󰀦")
+        if "--text" not in flags:
+            speak("Sorry, I couldn't look that up right now.")
+            _emit_idle()
         return 1
 
     say = str(answer.get("say", "")).strip()
@@ -258,7 +316,10 @@ def main():
     if not progress.finish("󰄬" if not low else "󰀦", "Omarchy", headline):
         notify("Omarchy" if not low else "Omarchy (unsure)", headline, "󰋗")
     if "--text" not in flags:
-        speak(say)
+        if say.strip():
+            speak(say)
+        else:
+            _emit_idle()
 
     if "--run" in flags and commands:
         for argv in commands:

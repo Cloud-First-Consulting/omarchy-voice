@@ -92,6 +92,7 @@ RUN_DIR = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/omarchy-voice
 DEFAULTS = {
     "wake_words": ["hey marvin"],  # only the name is read from this now
     "wake_model": "hey_marvin_v0.1",
+    "wake_models": [],  # optional list of wake models to load simultaneously
     "wake_threshold": 0.5,  # 0-1; positives score ~0.99, the nearest miss ~0.3
     "wake_refractory_secs": 2.0,  # ignore a second trigger this soon after one
     "wake_frames": 3,  # consecutive 80ms frames above threshold before waking
@@ -443,8 +444,39 @@ _in_flight = threading.Lock()
 _followup_until = 0.0
 
 
+def emit_teto_state(state):
+    """Fire-and-forget state update to the Kasane Teto voice bridge."""
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8765/state",
+            data=json.dumps({"state": state}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.2).close()
+    except Exception:
+        pass
+
+
+def emit_teto_character(character):
+    """Fire-and-forget character switch to the Kasane Teto voice bridge."""
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8765/config",
+            data=json.dumps({"character": character}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.2).close()
+    except Exception:
+        pass
+
+
 def run_command(path, followup_secs=0.0):
     """Transcribe one recording and act on it. Never runs on the audio thread."""
+    emit_teto_state("THINK")
     try:
         subprocess.run(
             ["omarchy-voice-command", "file", str(path)],
@@ -528,13 +560,16 @@ def main():
     NAME = agent_name(config)
     mic = config["mic"] or default_mic()
 
-    model_path = find_wake_model(config["wake_model"])
-    detector = Model(wakeword_model_paths=[model_path])
-    key = next(iter(detector.models))
+    model_names = [str(m).strip() for m in (config.get("wake_models") or []) if str(m).strip()]
+    if not model_names:
+        model_names = [config["wake_model"]]
+    model_paths = [find_wake_model(m) for m in model_names]
+    detector = Model(wakeword_model_paths=model_paths, inference_framework="onnx")
+    keys = list(detector.models.keys())
     threshold = float(config["wake_threshold"])
     refractory = float(config["wake_refractory_secs"])
     wake_frames = max(1, int(config.get("wake_frames") or 3))
-    above = 0
+    above = {k: 0 for k in keys}
 
     # Captured before open_stream, which substitutes a working device when the
     # configured one is absent. Reading it back afterwards recorded the
@@ -578,8 +613,8 @@ def main():
     sleeps = f"; sleeps after {minutes} min idle" if idle_limit else ""
     write_state(listening=True, asleep=False, mic=mic, configured_mic=configured_mic,
                 on_fallback=bool(fallback_reason), fallback_reason=fallback_reason,
-                name=NAME, model=config["wake_model"], reason="started")
-    print(f"listening for {config['wake_model']} on {mic or 'default source'}{sleeps}", flush=True)
+                name=NAME, model=", ".join(model_names), reason="started")
+    print(f"listening for {', '.join(model_names)} on {mic or 'default source'}{sleeps}", flush=True)
     print(f"wake at score >= {threshold} held {wake_frames} frames"
           f"{f'; {followup_secs:g}s follow-up window' if followup_secs else ''}", flush=True)
 
@@ -645,21 +680,18 @@ def main():
                     detector.reset()
                     continue
 
-            score = float(detector.predict(np.frombuffer(chunk, dtype=np.int16))[key])
-
-            # How long the score is held, not how high it peaks. Peak alone
-            # could not separate the wake phrase from its near neighbours on
-            # an earlier model measured here: over fifteen synthesised samples
-            # the name inside an ordinary sentence reached 0.994 while a real
-            # wake bottomed out at 0.995 - overlapping, so no threshold divided
-            # them. Duration did. hey_marvin separates on peak too (0.117
-            # against 1.000), so this gate is a second line of defence now
-            # rather than the only one, and it stays for the next wake word
-            # that needs it.
-            # A real wake holds above the bar for eight or nine frames; the
-            # near-misses never cross it at all.
-            above = above + 1 if score >= threshold else 0
-            if above < wake_frames:
+            preds = detector.predict(np.frombuffer(chunk, dtype=np.int16))
+            hit_key = None
+            hit_score = 0.0
+            hit_frames = 0
+            for k in keys:
+                sc = float(preds.get(k, 0.0))
+                above[k] = above[k] + 1 if sc >= threshold else 0
+                if above[k] >= wake_frames and sc >= hit_score:
+                    hit_key = k
+                    hit_score = sc
+                    hit_frames = above[k]
+            if hit_key is None:
                 if idle_limit and time.monotonic() - last_wake > idle_limit:
                     # Idle used to mean shutting down, and an assistant that
                     # switches itself off after twenty quiet minutes is not one
@@ -693,15 +725,17 @@ def main():
                 continue  # still the tail of the trigger we just acted on
 
             logging.info("woke on %s (%.3f, held %d frames)",
-                         config["wake_model"], score, above)
-            above = 0
+                         hit_key, hit_score, hit_frames)
+            above = {k: 0 for k in keys}
             last_wake = time.monotonic()
 
             notify("Yes?", "Listening for a command", "󰍬", 8000)
+            emit_teto_state("LISTEN")
             audio = capture_command(proc.stdout, config)
             if audio:
                 dispatch(b"".join(preroll) + audio, followup_secs)
             else:
+                emit_teto_state("IDLE")
                 notify("Nothing heard", "Say the command after the wake word", "󰍭")
             preroll.clear()
             detector.reset()

@@ -52,7 +52,7 @@ Panel {
   // hiding: it is the difference between "not hearing you" and "hearing you on
   // the laptop lid".
   readonly property bool onFallback: !!state && state.on_fallback === true
-  readonly property string agentName: state && state.name ? String(state.name) : "Marvin"
+  readonly property string agentName: state && state.name ? String(state.name) : "Teto"
 
   // A node name means nothing to anyone; the description is what is on the box.
   function describe(node) {

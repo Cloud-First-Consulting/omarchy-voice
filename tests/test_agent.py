@@ -18,6 +18,10 @@ REQUIRED = {
     "claude": [("--tools", ""), ("--restricted",), ("--strict-mcp-config",),
                ("--setting-sources", ""), ("--permission-mode", "manual"),
                ("--max-turns", "1")],
+    # agy is a sandboxed one-shot print, not fully tool-free; these flags
+    # must stay so it can never run interactively or outside the sandbox.
+    "agy": [("--print",), ("--sandbox",), ("--disable-slash-commands",),
+            ("--output-format", "text")],
 }
 
 
@@ -70,6 +74,68 @@ class ToolFree(unittest.TestCase):
             with self.subTest(agent=name):
                 self.assertIn(name, agent.UNSUPPORTED)
                 self.assertNotIn(name, agent.ADAPTERS)
+
+
+    def test_cloud_failure_extracts_json_stdout_and_falls_back_to_ollama(self):
+        from unittest import mock
+        import subprocess
+        fake_proc = subprocess.CompletedProcess(
+            args=["claude"], returncode=1,
+            stdout='{"is_error": true, "result": "Not logged in"}', stderr=""
+        )
+        with mock.patch.object(agent, "resolve", return_value=("claude", "")), \
+             mock.patch.object(agent, "cloud_cooling_down", return_value=False), \
+             mock.patch.object(agent, "supports_required_flags", return_value=True), \
+             mock.patch.object(agent, "_memory_block", return_value=""), \
+             mock.patch.object(agent.subprocess, "run", return_value=fake_proc):
+            with mock.patch.object(agent, "_ask_ollama", return_value="fallback ok"):
+                reply, err = agent.ask("hello")
+                self.assertEqual(reply, "fallback ok")
+                self.assertIsNone(err)
+            with mock.patch.object(agent, "_ask_ollama", return_value=None):
+                reply, err = agent.ask("hello")
+                self.assertIsNone(reply)
+                self.assertIn("Not logged in", err)
+
+
+    def test_resolve_honors_teto_brain_over_unsupported_default(self):
+        from unittest import mock
+        with mock.patch.dict("os.environ", {"OMARCHY_VOICE_AGENT": ""}), \
+             mock.patch.object(agent, "_configured_brain", return_value="agy"), \
+             mock.patch.object(agent, "configured", return_value="copilot"), \
+             mock.patch.object(agent.shutil, "which", side_effect=lambda b: "/usr/bin/agy" if "agy" in str(b) else None):
+            chosen, note = agent.resolve()
+            self.assertEqual(chosen, "agy")
+            self.assertEqual(note, "")
+
+    def test_memory_block_includes_live_context_and_recent_chat(self):
+        import json
+        import tempfile
+        import time
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            (td / "live_context.json").write_text(
+                json.dumps({"ts": time.time(), "summary": "Time: 22:30 | Project: kasane teto [main]"}),
+                encoding="utf-8",
+            )
+            (td / "chat.jsonl").write_text(
+                json.dumps({"role": "user", "text": "hello teto", "at": time.time()}) + "\n"
+                + json.dumps({"role": "assistant", "text": "hi there!", "at": time.time()}) + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(agent, "TETO_DATA", td):
+                blk = agent._memory_block("what next?")
+        self.assertIn("Project: kasane teto [main]", blk)
+        self.assertIn("User: hello teto", blk)
+        self.assertIn("Teto: hi there!", blk)
+
+    def test_select_agy_model_routes_fast_and_deep(self):
+        self.assertEqual(agent.select_agy_model("hi teto!"), "gemini-4-hydrogen-low")
+        self.assertEqual(
+            agent.select_agy_model("think hard and debug this traceback"),
+            "gemini-4-hydrogen-high",
+        )
 
 
 if __name__ == "__main__":

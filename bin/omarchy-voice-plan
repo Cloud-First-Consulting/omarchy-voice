@@ -33,7 +33,8 @@ import tempfile
 
 # resolve() follows the symlink from ~/.local/bin back into the repo, so the
 # shared module is found however this was invoked.
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "lib"))
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "lib"))
 import omarchy_voice_agent as agent  # noqa: E402
 import omarchy_voice_vet as vetting  # noqa: E402
 from omarchy_voice_rundir import run_dir  # noqa: E402
@@ -120,18 +121,18 @@ WINDOW_TITLES
 {history}
 Reply with ONE JSON object and nothing else. No markdown fence, no commentary.
 
-  {{"kind": "run", "say": "<3-6 word confirmation>", "commands": [["prog","arg"], ...]}}
+  {{"kind": "run", "say": "<3-6 word confirmation>", "emotion": "happy|smug|surprised|annoyed|sleepy|excited|neutral", "commands": [["prog","arg"], ...]}}
       Do something. Each command is an argv array, never a shell string.
       Use several array entries for a multi-step request.
 
-  {{"kind": "report", "say": "<what you are checking>", "command": ["prog","arg"]}}
+  {{"kind": "report", "say": "<what you are checking>", "emotion": "happy|smug|surprised|annoyed|sleepy|excited|neutral", "command": ["prog","arg"]}}
       Answer a question about live state by running one command; its output is
       shown to the user. Use for weather, disk, battery, uptime, date.
 
-  {{"kind": "answer", "say": "<one or two sentences>"}}
+  {{"kind": "answer", "say": "<one or two sentences>", "emotion": "happy|smug|surprised|annoyed|sleepy|excited|neutral"}}
       Answer from your own knowledge. No command is run.
 
-  {{"kind": "clarify", "say": "<what you need to know>"}}
+  {{"kind": "clarify", "say": "<what you need to know>", "emotion": "happy|smug|surprised|annoyed|sleepy|excited|neutral"}}
       The request is ambiguous or you cannot do it with the commands above.
 
 Rules:
@@ -154,23 +155,14 @@ Rules:
 - Do not ask which location the weather is for: wttr.in already knows where
   this machine is. Only pass a place when the user names one.
 
-Voice and manner. "say" is spoken aloud, in the register of a dry, understated
-English butler. Competent and unhurried. State the thing and stop.
+Voice and manner. "say" is spoken aloud in character, following the persona
+instructions at the top of this prompt:
 
-- Short. One sentence, often a fragment. "The browser." not "I am opening the
-  browser for you now."
-- No filler and no eagerness: never "sure", "of course", "happy to", "right
-  away", "let me know if you need anything else".
-- Never address the user as sir, or as anything else. The manner is the
-  deference; an honorific turns it into pastiche.
-- Dry wit is permitted occasionally, and only where something is genuinely
-  absurd, repetitive or futile. A joke on every command stops being a joke by
-  the third one, so most replies should be plain. When in doubt, plain.
-- Refuse without apology or hedging: "That one you'll have to do yourself",
-  not "I'm sorry, but I'm unable to...".
-- Facts first, remark second if at all: "Fourteen degrees and raining."
-- It is read by a speech engine, so use words rather than symbols, and no
-  markdown, emoji or asterisks.
+- Concise: 1 to 2 crisp sentences (strictly under 3 lines when spoken).
+- Energetic, playful chimera personality, leading directly with the answer or
+  confirmation.
+- It is read by a speech engine, so use natural spoken words rather than
+  symbols, URLs, file paths with slashes, markdown, emoji, or asterisks.
 
 The spoken sentence: {text}\
 """
@@ -186,17 +178,21 @@ again. Do not repeat a question that has already been answered.
 
 
 def agent_name():
-    """What to call it in a notification, taken from the configured wake words.
-
-    The name lives in one place - "hey marvin" in voice-wake.json - so renaming
-    the assistant does not leave an older name behind in the corner of a screen.
-    """
+    """What to call it in a notification, taken from the active character or wake words."""
+    try:
+        ch = (pathlib.Path.home() / ".config/teto/character").read_text().strip().lower()
+        if ch == "miku":
+            return "Miku"
+        if ch == "teto":
+            return "Teto"
+    except OSError:
+        pass
     try:
         config = json.loads(CONFIG.read_text())
     except (OSError, json.JSONDecodeError):
-        return "Marvin"
-    words = (config.get("wake_words") or ["marvin"])[0].split()
-    return words[-1].capitalize() if words else "Marvin"
+        return "Teto"
+    words = (config.get("wake_words") or ["teto"])[0].split()
+    return words[-1].capitalize() if words else "Teto"
 
 
 SYMBOLS = [
@@ -226,7 +222,7 @@ def speakable(text):
     return out if len(out) <= 140 else ""
 
 
-def speak(text):
+def speak(text, emotion="neutral"):
     """Say something out loud, if speech is configured and available.
 
     Blocking on purpose. omarchy-voice-say holds the listener muted for as long
@@ -236,11 +232,27 @@ def speak(text):
     """
     if not text or not text.strip():
         return
+    env = os.environ.copy()
+    env["TETO_EMOTION"] = str(emotion or "neutral").strip().lower()
     try:
         subprocess.run(["omarchy-voice-say", text], check=False, timeout=45,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         log("could not speak: %s", exc)
+
+
+def _emit_idle():
+    try:
+        import urllib.request
+        req = urllib.request.Request(
+            "http://127.0.0.1:8765/state",
+            data=json.dumps({"state": "IDLE"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=0.3).close()
+    except Exception:
+        pass
 
 
 _log_transcripts = None
@@ -302,6 +314,23 @@ def load_history():
     fresh = [t for t in turns
              if isinstance(t, dict) and now - float(t.get("at") or 0) < HISTORY_TTL]
     return fresh[-HISTORY_TURNS:]
+
+
+def log_user(text: str) -> None:
+    """Record the user's line through the bridge transcript writer.
+
+    The transcript owns dedupe, the chat store and mood observation; writing
+    the file here as well duplicated all three.
+    """
+    try:
+        repo_root = str(HERE.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from bridge.transcript import get_transcript
+
+        get_transcript().append("user", text)
+    except Exception:
+        pass
 
 
 def remember_turn(said, reply):
@@ -470,6 +499,44 @@ def open_windows():
     return "\n".join(rows) or "(none)"
 
 
+ASMR_MODE_FILE = pathlib.Path.home() / ".config/teto/asmr_mode"
+ASMR_PERSONA_ADDENDUM = (
+    "ASMR mode is active: speak very softly, slowly, and warmly in short, soothing phrases "
+    "with gentle pauses (...). Avoid shouting, exclamation marks, or abrupt topic changes."
+)
+
+
+def _with_asmr_persona(text):
+    if not ASMR_MODE_FILE.is_file():
+        return text
+    clean = (text or "").strip()
+    return f"{clean}\n\n{ASMR_PERSONA_ADDENDUM}" if clean else ASMR_PERSONA_ADDENDUM
+
+
+def load_persona():
+    persona_override = pathlib.Path.home() / ".config/teto/persona"
+    try:
+        if persona_override.is_file():
+            target = pathlib.Path(persona_override.read_text().strip()).expanduser()
+            if target.is_file():
+                return _with_asmr_persona(target.read_text().strip())
+    except OSError:
+        pass
+    default_path = pathlib.Path("/home/aacv/Developer/kasane teto/TETO_SYSTEM_PROMPT.md")
+    cfg_path = pathlib.Path.home() / ".config/omarchy/voice-wake.json"
+    prompt_path = default_path
+    try:
+        cfg = json.loads(cfg_path.read_text())
+        if cfg.get("system_prompt"):
+            prompt_path = pathlib.Path(cfg["system_prompt"]).expanduser()
+    except Exception:
+        pass
+    try:
+        return _with_asmr_persona(prompt_path.read_text().strip())
+    except OSError:
+        return _with_asmr_persona("")
+
+
 def ask_model(text, history=()):
     block = ""
     if history:
@@ -478,8 +545,11 @@ def ask_model(text, history=()):
                            for t in history)
         block = HISTORY_BLOCK.format(turns=turns)
     prompt = PROMPT.format(catalogue=CATALOGUE, windows=open_windows(),
-                           history=block, text=text)
-    result, error = agent.ask(prompt, model=MODEL, timeout=TIMEOUT)
+                           history=block, text="").rstrip()
+    persona = load_persona()
+    if persona:
+        prompt = f"{persona}\n\n{prompt}"
+    result, error = agent.ask(prompt, query=text, model=MODEL, timeout=TIMEOUT)
     if error:
         return None, error
 
@@ -535,7 +605,7 @@ def spawn(argv, grace=0.25):
     return None
 
 
-def execute(commands, say, text, key=None):
+def execute(commands, say, text, key=None, emotion="neutral"):
     """Vet, then start, every command in a plan. Returns True if all of it ran."""
     if not commands:
         log("plan had no commands for %s", shown(text))
@@ -557,6 +627,7 @@ def execute(commands, say, text, key=None):
             return False
         log("started %s", " ".join(argv))
     notify(say, f"“{text}”", "󰄬")
+    speak(say, emotion=emotion)
     if key:
         remember(key, say, commands)
         log("learned %s", shown(key))
@@ -567,7 +638,7 @@ def execute(commands, say, text, key=None):
     return True
 
 
-def report(argv, say, text, key=None):
+def report(argv, say, text, key=None, emotion="neutral"):
     """Answer a question about live state by running one command and reading it out.
 
     Worth remembering even though the answer changes every time: what was
@@ -594,7 +665,7 @@ def report(argv, say, text, key=None):
     notify(say, output[:300] if output else "(no output)", "󰚩", 12000)
     # The answer is the output, not the "checking the weather" that preceded it,
     # so that is what gets read out - unless it is a table, which is unlistenable.
-    speak(speakable(output) or say)
+    speak(speakable(output) or say, emotion=emotion)
     if key:
         remember(key, say, [argv], kind="report")
         log("learned %s", shown(key))
@@ -611,6 +682,63 @@ def show_learned():
         for argv in entry.get("commands") or []:
             reason = vet(argv)
             print(f"          {'REFUSED: ' if reason else ''}{' '.join(argv)}")
+
+
+_CMD_HINT_RE = re.compile(
+    r"\b(?:open|close|launch|start|stop|kill|switch|move|workspace|monitor|window|volume|"
+    r"brightness|bluetooth|wifi|theme|screenshot|wallpaper|background|terminal|browser|"
+    r"editor|files|zoom|fullscreen|lock|reboot|shutdown|restart|install|update|run|execute)\b",
+    re.IGNORECASE,
+)
+
+
+def _try_stream_local_chat(text: str) -> bool:
+    """Fast-path conversational queries through /chat/stream (ollama) or /chat/stream-agy (agy)."""
+    import urllib.request
+    try:
+        brain = (pathlib.Path.home() / ".config/teto/brain").read_text().strip()
+    except OSError:
+        return False
+    if brain not in ("ollama", "agy") or _CMD_HINT_RE.search(text):
+        return False
+    if brain == "agy":
+        try:
+            _repo_root = str(HERE.parent.parent)
+            if _repo_root not in sys.path:
+                sys.path.insert(0, _repo_root)
+            from bridge.agent_tools import needs_agent_tools
+            if needs_agent_tools(text):
+                return False
+        except Exception:
+            pass
+    endpoint = "/chat/stream" if brain == "ollama" else "/chat/stream-agy"
+    try:
+        payload = json.dumps({"text": text, "emotion": "happy"}).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:8765{endpoint}",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read())
+    except Exception:
+        return False
+    reply = str(data.get("reply") or "").strip()
+    if data.get("status") not in ("ok", "stopped") or not reply:
+        return False
+    remember_turn(text, reply)
+    try:
+        mp = pathlib.Path.home() / ".local/share/teto/memory.json"
+        mp.parent.mkdir(parents=True, exist_ok=True)
+        mem = json.loads(mp.read_text()) if mp.is_file() else {"name": "", "facts": [], "recent_topics": []}
+        topics = [x for x in (mem.get("recent_topics") or []) if x.get("topic") != text[:80]]
+        topics.append({"date": datetime.date.today().isoformat(), "topic": text[:80]})
+        mem["recent_topics"] = topics[-10:]
+        mp.write_text(json.dumps(mem, indent=2, ensure_ascii=False))
+    except Exception:
+        pass
+    notify(agent_name(), reply, "󰚩", 10000)
+    return True
 
 
 def main():
@@ -635,80 +763,151 @@ def main():
         sys.exit('usage: omarchy-voice-plan "<spoken sentence>" | --learned | --forget <phrase> | --forget-all')
 
     dry = os.environ.get("OMARCHY_VOICE_DRY") == "1"
+    if not dry:
+        # Log at entry so every planner path (learned, stream, agent) records it once;
+        # the bridge drops a copy the caller already wrote.
+        log_user(text)
 
     # The phrase as the table would have looked it up, so what is learned here is
     # keyed the same way the hand-written table is - "can you open the browser"
     # and "open the browser" are one entry, not two.
     key = os.environ.get("OMARCHY_VOICE_NORMALIZED", "").strip().lower()
 
-    # Said this before? Then it has already been worked out once, and asking
-    # again would buy nothing but a few seconds of latency.
-    log("heard %s (key %s)", shown(text), shown(key))
+    try:
+        # Said this before? Then it has already been worked out once, and asking
+        # again would buy nothing but a few seconds of latency.
+        log("heard %s (key %s)", shown(text), shown(key))
 
-    history = load_history()
-    if history:
-        log("carrying %d recent turn(s) into the prompt", len(history))
+        history = load_history()
+        if history:
+            log("carrying %d recent turn(s) into the prompt", len(history))
 
-    known = recall(key)
-    if known and not dry:
-        log("replaying a learned plan, no model needed")
-        if known.get("kind") == "report":
-            report(known["commands"][0], known.get("say") or text, text, key=key)
-        else:
-            execute(known["commands"], known.get("say") or text, text, key=key)
-        return
-    if known and dry:
-        print(f"learned: {json.dumps(known['commands'], ensure_ascii=False)}")
-        return
+        known = recall(key)
+        if known and not dry:
+            log("replaying a learned plan, no model needed")
+            if known.get("kind") == "report":
+                report(known["commands"][0], known.get("say") or text, text, key=key)
+            else:
+                execute(known["commands"], known.get("say") or text, text, key=key)
+            return
+        if known and dry:
+            print(f"learned: {json.dumps(known['commands'], ensure_ascii=False)}")
+            return
 
-    if not dry:
-        notify("Working on it", f"“{text}”", "󰚩", 4000)
-    plan, error = ask_model(text, history)
-    if plan is None:
-        log("no plan: %s", error)
-        notify("Couldn't work that out", f"{error} — “{text}”", "󰀦")
-        return
+        if not dry:
+            if _try_stream_local_chat(text):
+                return
+            try:
+                _repo_root = str(HERE.parent.parent)
+                if _repo_root not in sys.path:
+                    sys.path.insert(0, _repo_root)
+                from bridge.agent_tools import needs_agent_tools
+                if needs_agent_tools(text):
+                    import urllib.request
+                    _req = urllib.request.Request(
+                        "http://127.0.0.1:8765/brain/agent",
+                        data=json.dumps({"goal": text, "speak": False}).encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urllib.request.urlopen(_req, timeout=45) as _resp:
+                        _ares = json.loads(_resp.read().decode("utf-8", errors="ignore"))
+                    _areply = str(_ares.get("reply") or "").strip()
+                    if _ares.get("status") == "ok" and _areply:
+                        remember_turn(text, _areply)
+                        notify("Kasane Teto", _areply, "󰚩", 10000)
+                        speak(_areply, emotion="proud")
+                        return
+            except Exception:
+                pass
+            notify("Working on it", f"“{text}”", "󰚩", 4000)
+        plan, error = ask_model(text, history)
+        if plan is None:
+            log("no plan: %s", error)
+            notify("Couldn't work that out", f"{error} — “{text}”", "󰀦")
+            if not dry:
+                speak("Sorry, I hit a snag trying to answer that!", emotion="surprised")
+            return
 
-    kind = plan.get("kind")
-    say = str(plan.get("say", "")).strip() or text
-    remember_turn(text, say)
+        kind = plan.get("kind")
+        raw_say = plan.get("say") or plan.get("reply") or plan.get("response") or plan.get("message") or ""
+        say = str(raw_say).strip() or text
+        has_model_say = bool(str(raw_say).strip())
+        emotion = str(plan.get("emotion") or "neutral").strip().lower()
+        remember_turn(text, say)
+        try:
+            _repo_root = str(HERE.parent.parent)
+            if _repo_root not in sys.path:
+                sys.path.insert(0, _repo_root)
+            from bridge.brain_context import auto_remember_text
+            auto_remember_text(text)
+        except Exception:
+            pass
+        if kind in ("answer", "run", "report"):
+            try:
+                mp = pathlib.Path.home() / ".local/share/teto/memory.json"
+                mp.parent.mkdir(parents=True, exist_ok=True)
+                mem = json.loads(mp.read_text()) if mp.is_file() else {"name": "", "facts": [], "recent_topics": []}
+                topics = [x for x in (mem.get("recent_topics") or []) if x.get("topic") != text[:80]]
+                topics.append({"date": __import__("datetime").date.today().isoformat(), "topic": text[:80]})
+                mem["recent_topics"] = topics[-10:]
+                mp.write_text(json.dumps(mem, indent=2, ensure_ascii=False))
+            except Exception:
+                pass
 
-    # A plan that leaned on the conversation is not safe to file under its
-    # wording alone: "close them" resolves only against the turn before it, and
-    # replaying that later, cold, would act on whatever happened to be open.
-    if history:
-        log("context-dependent, so not learning %s", shown(key))
-        key = None
-    log("plan %s: %s", kind, json.dumps(plan.get("commands") or plan.get("command"), ensure_ascii=False)
-        if (plan.get("commands") or plan.get("command")) else shown(plan.get("say", "")))
+        # A plan that leaned on the conversation is not safe to file under its
+        # wording alone: "close them" resolves only against the turn before it, and
+        # replaying that later, cold, would act on whatever happened to be open.
+        if history:
+            log("context-dependent, so not learning %s", shown(key))
+            key = None
+        log("plan %s: %s", kind, json.dumps(plan.get("commands") or plan.get("command"), ensure_ascii=False)
+            if (plan.get("commands") or plan.get("command")) else shown(plan.get("say", "")))
 
-    if dry:
-        print(json.dumps(plan, ensure_ascii=False))
-        for argv in ([plan["command"]] if plan.get("command") else plan.get("commands") or []):
-            reason = vet(argv)
-            print("   ", "REFUSED:" if reason else "allowed:", " ".join(argv), f"({reason})" if reason else "")
-        return
+        if dry:
+            print(json.dumps(plan, ensure_ascii=False))
+            for argv in ([plan["command"]] if plan.get("command") else plan.get("commands") or []):
+                reason = vet(argv)
+                print("   ", "REFUSED:" if reason else "allowed:", " ".join(argv), f"({reason})" if reason else "")
+            return
 
-    # What gets spoken: answers, questions back, and things that went wrong.
-    # Not confirmations - a browser opening announces itself by opening, and
-    # narrating every action is what makes an assistant tiring to live with.
-    if kind in ("answer", "clarify"):
-        notify(agent_name() if kind == "answer" else "Need more detail", say,
-               "󰚩" if kind == "answer" else "󰋗", 10000)
-        speak(say)
-        return
+        if kind in ("answer", "clarify"):
+            notify(agent_name() if kind == "answer" else "Need more detail", say,
+                   "󰚩" if kind == "answer" else "󰋗", 10000)
+            speak(say, emotion=emotion)
+            return
 
-    if kind == "report":
-        report(plan.get("command") or [], say, text, key=key)
-        return
+        if kind == "report":
+            cmd = plan.get("command")
+            if not cmd and isinstance(plan.get("commands"), list) and plan["commands"]:
+                cmd = plan["commands"][0]
+            if (not isinstance(cmd, list) or not cmd) and has_model_say:
+                notify(agent_name(), say, "󰚩", 10000)
+                speak(say, emotion=emotion)
+                return
+            report(cmd or [], say, text, key=key, emotion=emotion)
+            return
 
-    if kind == "run":
-        # Only a plan that actually ran is worth keeping: a refusal or a command
-        # that failed on the spot is not something to repeat from memory.
-        execute(plan.get("commands") or [], say, text, key=key)
-        return
+        if kind == "run":
+            cmds = plan.get("commands") or []
+            if not cmds and has_model_say:
+                notify(agent_name(), say, "󰚩", 10000)
+                speak(say, emotion=emotion)
+                return
+            # Only a plan that actually ran is worth keeping: a refusal or a command
+            # that failed on the spot is not something to repeat from memory.
+            execute(cmds, say, text, key=key, emotion=emotion)
+            return
 
-    notify("Couldn't work that out", f"“{text}”", "󰀦")
+        if has_model_say:
+            notify(agent_name(), say, "󰚩", 10000)
+            speak(say, emotion=emotion)
+            return
+
+        notify("Couldn't work that out", f"“{text}”", "󰀦")
+        speak("Hmm, I couldn't quite work that out.", emotion="neutral")
+    finally:
+        if not dry:
+            _emit_idle()
 
 
 if __name__ == "__main__":
