@@ -568,40 +568,6 @@ dispatch() {
 
   # --- Kasane Teto local desktop actions (zero tokens) ---
   case "$t" in
-    "play music"|"pause music"|"play pause"|"resume music"|"toggle music"|pause|resume)
-      curl -fsS -m 1.5 -X POST -H "Content-Type: application/json" -d '{"command":"play-pause"}' http://127.0.0.1:8765/media >/dev/null 2>&1 || true
-      ran "Toggled playback" "$raw"
-      return ;;
-    "next song"|"next track"|"skip song"|"skip track")
-      curl -fsS -m 1.5 -X POST -H "Content-Type: application/json" -d '{"command":"next"}' http://127.0.0.1:8765/media >/dev/null 2>&1 || true
-      ran "Next track" "$raw"
-      return ;;
-    "previous song"|"previous track"|"last song")
-      curl -fsS -m 1.5 -X POST -H "Content-Type: application/json" -d '{"command":"previous"}' http://127.0.0.1:8765/media >/dev/null 2>&1 || true
-      ran "Previous track" "$raw"
-      return ;;
-    "what song is this"|"whats playing"|"what's playing"|"current song")
-      local media_json title playing
-      media_json=$(curl -fsS -m 1.5 http://127.0.0.1:8765/media 2>/dev/null || echo '{}')
-      title=$(printf '%s' "$media_json" | jq -r '.title // empty' 2>/dev/null || true)
-      playing=$(printf '%s' "$media_json" | jq -r '.playing // false' 2>/dev/null || echo false)
-      if [[ -n $title ]]; then
-        teto_say_emotion happy "Right now that's $title."
-      elif [[ $playing == "true" ]]; then
-        teto_say_emotion happy "Music is playing, though the track title isn't exposed."
-      else
-        teto_say_emotion neutral "Nothing is playing right now."
-      fi
-      return ;;
-    "read clipboard"|"read what i copied"|"read copied"|"read that aloud")
-      local clip
-      clip=$(wl-paste --no-newline 2>/dev/null | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g' | cut -c1-600)
-      if [[ -n $clip ]]; then
-        teto_say_emotion happy "$clip"
-      else
-        teto_say_emotion annoyed "Your clipboard is empty right now!"
-      fi
-      return ;;
     "summarize clipboard"|"summarize what i copied")
       local clip
       clip=$(wl-paste --no-newline 2>/dev/null | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g' | cut -c1-1500)
@@ -708,7 +674,7 @@ dispatch() {
     fi
   fi
 
-  # Local Teto skills (todos, notes, memory, OCR, app launcher, user skills...).
+  # Local Teto skills (desktop, screen, media studio, OCR, app launcher, user skills...).
   # Exit 0 means it was handled and spoken; anything else goes to the planner.
   if command -v teto-skill >/dev/null 2>&1 && teto-skill "$raw" "$t"; then
     emit_teto_state "IDLE"
